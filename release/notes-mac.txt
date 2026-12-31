@@ -1,1 +1,1 @@
-Mac : son des applis en vraie stéréo (corrige le son mono quand on règle le volume d'une appli).
+Mac : corrige le retour du micro dans le casque et les enceintes quand on baisse le volume d'une appli, et le son de l'appli qui disparaissait.

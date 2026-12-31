@@ -392,6 +392,7 @@ struct AppTap {
     std::atomic<bool> mute{false};
     float gCur = 1.0f;
     std::string outUID;
+    int inOffset = 0;   // nombre de canaux d'entrée de la sortie principale, placés avant le tap dans l'agrégat
 };
 
 struct MacApp {
@@ -426,9 +427,12 @@ static OSStatus tapProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferL
                         AudioBufferList* out, const AudioTimeStamp*, void* user) {
     auto* T = static_cast<AppTap*>(user);
     if (!out) return noErr;
-    ChanRef src[8], dst[16];
-    int ns = listChannels(in, src, 8), nd = listChannels(out, dst, 16);
+    ChanRef all[64], dst[16];
+    int na = listChannels(in, all, 64), nd = listChannels(out, dst, 16);
     if (!nd) return noErr;
+    // ne garder que les canaux du tap (sinon on renverrait le micro de la carte son dans la sortie)
+    const ChanRef* src = all + std::min(T->inOffset, na);
+    int ns = std::max(0, std::min(2, na - T->inOffset));
     float target = T->mute ? 0.0f : T->volume.load();
     float pk = 0, g = T->gCur;
     UInt32 frames = dst[0].frames;
@@ -463,6 +467,7 @@ static std::shared_ptr<AppTap> createTap(const std::vector<AudioObjectID>& procs
         T->outUID = defaultDeviceId(false);   // déjà ramené à la vraie sortie si la diffusion est active
         AudioDeviceID outDev = deviceForUID(T->outUID);
         if (outDev == kAudioObjectUnknown) { err = "sortie principale introuvable"; return nullptr; }
+        T->inOffset = channelCount(outDev, true);
         NSMutableArray<NSNumber*>* list = [NSMutableArray array];
         for (AudioObjectID p : procs) [list addObject:@(p)];
         CATapDescription* desc = [[CATapDescription alloc] initStereoMixdownOfProcesses:list];
@@ -537,6 +542,7 @@ void AppGroup::setVolume(float v) {
     volume = v;
     auto* m = static_cast<MacApp*>(h.get()); if (!m) return;
     m->volume = v;
+    if (m->tap && v >= 0.999f && !m->mute) { destroyTap(*m->tap); m->tap.reset(); return; }   // 100 % : l'appli rejoue normalement
     if (m->tap) { m->tap->volume = v; return; }
     if (v < 0.999f || m->mute) { std::string err; m->tap = createTap(m->procs, v, m->mute, err); }
 }
@@ -545,6 +551,7 @@ void AppGroup::setMute(bool mu) {
     mute = mu;
     auto* m = static_cast<MacApp*>(h.get()); if (!m) return;
     m->mute = mu;
+    if (m->tap && !mu && m->volume >= 0.999f) { destroyTap(*m->tap); m->tap.reset(); return; }
     if (m->tap) { m->tap->mute = mu; return; }
     if (mu || m->volume < 0.999f) { std::string err; m->tap = createTap(m->procs, m->volume, mu, err); }
 }
