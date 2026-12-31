@@ -5,10 +5,16 @@
 #include <vector>
 #include <cstdio>
 #include <cstdlib>
-#include "win_audio.h"
+#include <cstring>
+#include "audio_api.h"
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
 
 struct Settings {
-    std::wstring inputId, cableId, monitorId;
+    std::string inputId, cableId, monitorId;
     int  channel = 0;
     bool monitorOn = false;
     float monitorVol = 0.8f;
@@ -17,14 +23,24 @@ struct Settings {
     int  version = 4;
     bool autoStart = true;
     bool showVirtual = false;
-    std::vector<std::wstring> mirrors;   // sorties en diffusion supplémentaire
+    std::vector<std::string> mirrors;   // sorties en diffusion supplémentaire
 };
 
-inline std::wstring settingsPath() {
+// %APPDATA%\VoxStudio\settings.ini (Windows) ou ~/Library/Application Support/VoxStudio/settings.ini (macOS)
+inline FILE* openSettings(const char* mode) {
+#ifdef _WIN32
     wchar_t* appdata = _wgetenv(L"APPDATA");
     std::wstring dir = appdata ? std::wstring(appdata) + L"\\VoxStudio" : L".";
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + L"\\settings.ini";
+    std::wstring path = dir + L"\\settings.ini";
+    std::wstring wm(mode, mode + strlen(mode));
+    return _wfopen(path.c_str(), wm.c_str());
+#else
+    const char* home = getenv("HOME");
+    std::string dir = std::string(home ? home : ".") + "/Library/Application Support/VoxStudio";
+    mkdir(dir.c_str(), 0755);
+    return fopen((dir + "/settings.ini").c_str(), mode);
+#endif
 }
 
 #define VOX_PARAMS(X) \
@@ -36,14 +52,14 @@ inline std::wstring settingsPath() {
     X(reverbOn) X(reverbType) X(reverbSize) X(reverbDamp) X(reverbMix) X(outputGainDb) X(limiterOn) X(limiterCeilDb)
 
 inline void saveSettings(const Settings& s, const dsp::VoiceParams& p) {
-    FILE* f = _wfopen(settingsPath().c_str(), L"wb");
+    FILE* f = openSettings("wb");
     if (!f) return;
-    fprintf(f, "inputId=%s\n", toUtf8(s.inputId.c_str()).c_str());
-    fprintf(f, "cableId=%s\n", toUtf8(s.cableId.c_str()).c_str());
-    fprintf(f, "monitorId=%s\n", toUtf8(s.monitorId.c_str()).c_str());
+    fprintf(f, "inputId=%s\n", s.inputId.c_str());
+    fprintf(f, "cableId=%s\n", s.cableId.c_str());
+    fprintf(f, "monitorId=%s\n", s.monitorId.c_str());
     fprintf(f, "channel=%d\nmonitorOn=%d\nmonitorVol=%g\npreset=%d\npage=%d\nversion=%d\nautoStart=%d\nshowVirtual=%d\n",
             s.channel, (int)s.monitorOn, s.monitorVol, s.preset, s.page, s.version, (int)s.autoStart, (int)s.showVirtual);
-    { std::string mj; for (auto& m : s.mirrors) { if (!mj.empty()) mj += "|"; mj += toUtf8(m.c_str()); }
+    { std::string mj; for (auto& m : s.mirrors) { if (!mj.empty()) mj += "|"; mj += m; }
       fprintf(f, "mirrors=%s\n", mj.c_str()); }
 #define X(n) fprintf(f, "p." #n "=%g\n", (double)p.n.load());
     VOX_PARAMS(X)
@@ -54,7 +70,7 @@ inline void saveSettings(const Settings& s, const dsp::VoiceParams& p) {
 }
 
 inline bool loadSettings(Settings& s, dsp::VoiceParams& p) {
-    FILE* f = _wfopen(settingsPath().c_str(), L"rb");
+    FILE* f = openSettings("rb");
     if (!f) return false;
     std::map<std::string, std::string> kv;
     char line[2048];
@@ -66,9 +82,9 @@ inline bool loadSettings(Settings& s, dsp::VoiceParams& p) {
     }
     fclose(f);
     auto num = [&](const char* k, double d) { auto it = kv.find(k); return it == kv.end() ? d : atof(it->second.c_str()); };
-    if (kv.count("inputId")) s.inputId = toWide(kv["inputId"]);
-    if (kv.count("cableId")) s.cableId = toWide(kv["cableId"]);
-    if (kv.count("monitorId")) s.monitorId = toWide(kv["monitorId"]);
+    if (kv.count("inputId")) s.inputId = kv["inputId"];
+    if (kv.count("cableId")) s.cableId = kv["cableId"];
+    if (kv.count("monitorId")) s.monitorId = kv["monitorId"];
     s.channel = (int)num("channel", s.channel);
     s.monitorOn = num("monitorOn", s.monitorOn) != 0;
     s.monitorVol = (float)num("monitorVol", s.monitorVol);
@@ -80,7 +96,7 @@ inline bool loadSettings(Settings& s, dsp::VoiceParams& p) {
     s.mirrors.clear();
     if (kv.count("mirrors")) {
         std::string m = kv["mirrors"]; size_t a = 0;
-        while (a < m.size()) { size_t b = m.find('|', a); if (b == std::string::npos) b = m.size(); if (b > a) s.mirrors.push_back(toWide(m.substr(a, b - a))); a = b + 1; }
+        while (a < m.size()) { size_t b = m.find('|', a); if (b == std::string::npos) b = m.size(); if (b > a) s.mirrors.push_back(m.substr(a, b - a)); a = b + 1; }
     }
 #define X(n) { auto it = kv.find("p." #n); if (it != kv.end()) p.n = (decltype(p.n.load()))atof(it->second.c_str()); }
     VOX_PARAMS(X)

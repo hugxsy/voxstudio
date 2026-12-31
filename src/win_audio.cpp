@@ -1,5 +1,6 @@
 // Vox Studio - implémentation WASAPI
 #include "win_audio.h"
+#include <thread>
 #include <avrt.h>
 #include <propsys.h>
 #include <algorithm>
@@ -78,23 +79,24 @@ std::vector<DeviceInfo> listDevices(bool capture) {
     for (UINT i = 0; i < n; ++i) {
         Com<IMMDevice> d; if (FAILED(col->Item(i, d.put()))) continue;
         LPWSTR id = nullptr; if (FAILED(d->GetId(&id))) continue;
-        out.push_back({id, friendlyName(d.get())});
+        out.push_back({toUtf8(id), friendlyName(d.get())});
         CoTaskMemFree(id);
     }
     std::sort(out.begin(), out.end(), [](const DeviceInfo& a, const DeviceInfo& b) { return a.name < b.name; });
     return out;
 }
 
-std::wstring defaultDeviceId(bool capture) {
+std::string defaultDeviceId(bool capture) {
     auto e = enumerator(); if (!e) return {};
     Com<IMMDevice> d;
     if (FAILED(e->GetDefaultAudioEndpoint(capture ? eCapture : eRender, eMultimedia, d.put()))) return {};
     LPWSTR id = nullptr; if (FAILED(d->GetId(&id))) return {};
-    std::wstring s = id; CoTaskMemFree(id);
+    std::string s = toUtf8(id); CoTaskMemFree(id);
     return s;
 }
 
-bool setDefaultOutput(const std::wstring& id) {
+bool setDefaultOutput(const std::string& idUtf8) {
+    std::wstring id = toWide(idUtf8);
     Com<IPolicyConfig> pc;
     if (FAILED(CoCreateInstance(kCLSID_PolicyConfig, nullptr, CLSCTX_ALL, kIID_IPolicyConfig, pc.putVoid()))) return false;
     bool ok = SUCCEEDED(pc->SetDefaultEndpoint(id.c_str(), eConsole));
@@ -144,39 +146,29 @@ static Com<IAudioClient> openClient(const std::wstring& id, int channels, REFERE
 }
 
 // ---------------------------------------------------------------------------
-void VoiceEngine::setStatus(const std::string& s, bool fail) {
-    std::lock_guard<std::mutex> l(statusMx_);
-    status_ = s;
-    if (fail) failed_ = true;
-}
-std::string VoiceEngine::status() { std::lock_guard<std::mutex> l(statusMx_); return status_; }
+struct VoiceEngine::Plat { std::thread cap, out, mon; };
 
-bool VoiceEngine::start(const std::wstring& inputId, Channel ch, const std::wstring& cableId, const std::wstring& monitorId) {
-    stop();
-    if (inputId.empty() || cableId.empty()) { setStatus("Choisis un micro et une sortie micro virtuel", true); return false; }
-    stopFlag_ = false; failed_ = false;
-    chain_.prepare();
-    ringAna_.clear();
-    ringOut_.clear(); ringMon_.clear();
-    setStatus("Démarrage…", false);
-    { std::lock_guard<std::mutex> l(statusMx_); monStatus_.clear(); }
-    running_ = true;
-    tCap_ = std::thread(&VoiceEngine::captureThread, this, inputId, ch);
-    tOut_ = std::thread(&VoiceEngine::renderThread, this, cableId, &ringOut_, false);
-    if (!monitorId.empty()) tMon_ = std::thread(&VoiceEngine::renderThread, this, monitorId, &ringMon_, true);
+static void voiceCaptureThread(VoiceEngine* ve, std::wstring id, VoiceEngine::Channel ch);
+static void voiceRenderThread(VoiceEngine* ve, std::wstring id, Ring* ring, bool isMonitor);
+
+VoiceEngine::VoiceEngine() : plat_(new Plat) {}
+VoiceEngine::~VoiceEngine() { stop(); }
+
+bool VoiceEngine::platformStart(const std::string& inputId, Channel ch, const std::string& cableId, const std::string& monitorId) {
+    plat_->cap = std::thread(voiceCaptureThread, this, toWide(inputId), ch);
+    plat_->out = std::thread(voiceRenderThread, this, toWide(cableId), &ringOut_, false);
+    if (!monitorId.empty()) plat_->mon = std::thread(voiceRenderThread, this, toWide(monitorId), &ringMon_, true);
     return true;
 }
 
-void VoiceEngine::stop() {
-    stopFlag_ = true;
-    if (tCap_.joinable()) tCap_.join();
-    if (tOut_.joinable()) tOut_.join();
-    if (tMon_.joinable()) tMon_.join();
-    if (running_) setStatus("Arrêté", false);
-    running_ = false;
+void VoiceEngine::platformStop() {
+    if (plat_->cap.joinable()) plat_->cap.join();
+    if (plat_->out.joinable()) plat_->out.join();
+    if (plat_->mon.joinable()) plat_->mon.join();
 }
 
-void VoiceEngine::captureThread(std::wstring id, Channel ch) {
+static void voiceCaptureThread(VoiceEngine* ve, std::wstring id, VoiceEngine::Channel ch) {
+    using C = VoiceEngine;
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     DWORD ti = 0; HANDLE task = AvSetMmThreadCharacteristicsW(L"Pro Audio", &ti);
     HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -185,13 +177,13 @@ void VoiceEngine::captureThread(std::wstring id, Channel ch) {
     Com<IAudioCaptureClient> cap;
     if (!client || FAILED(client->GetService(kIID_IAudioCaptureClient, cap.putVoid()))) {
         if (err.find("0x8889000A") != std::string::npos) err = "bloqué par une autre appli (Voicemeeter ?)";
-        setStatus("Micro : " + (err.empty() ? std::string("service indisponible") : err), true);
+        ve->setStatus("Micro : " + (err.empty() ? std::string("service indisponible") : err), true);
     } else if (FAILED(client->Start())) {
-        setStatus("Micro : démarrage impossible", true);
+        ve->setStatus("Micro : démarrage impossible", true);
     } else {
-        setStatus("En marche", false);
+        ve->setStatus("En marche", false);
         std::vector<float> mono;
-        while (!stopFlag_) {
+        while (!ve->stopFlag_) {
             if (WaitForSingleObject(ev, 200) != WAIT_OBJECT_0) continue;
             UINT32 pkt = 0;
             HRESULT hr;
@@ -206,18 +198,14 @@ void VoiceEngine::captureThread(std::wstring id, Channel ch) {
                     if (silent) { mono[i] = 0; continue; }
                     const float* fr = f + (size_t)i * chans;
                     if (chans == 1) mono[i] = fr[0];
-                    else if (ch == Ch1) mono[i] = fr[0];
-                    else if (ch == Ch2) mono[i] = fr[1];
+                    else if (ch == C::Ch1) mono[i] = fr[0];
+                    else if (ch == C::Ch2) mono[i] = fr[1];
                     else mono[i] = 0.5f * (fr[0] + fr[1]);
                 }
                 cap->ReleaseBuffer(frames);
-                chain_.process(mono.data(), (int)frames, params, meters);
-                if (muted) std::fill(mono.begin(), mono.end(), 0.0f);
-                ringOut_.push(mono.data(), frames);
-                ringMon_.push(mono.data(), frames);
-                ringAna_.push(mono.data(), frames);
+                ve->processCaptured(mono.data(), frames);
             }
-            if (hr == AUDCLNT_E_DEVICE_INVALIDATED) { setStatus("Micro débranché ou changé", true); break; }
+            if (hr == AUDCLNT_E_DEVICE_INVALIDATED) { ve->setStatus("Micro débranché ou changé", true); break; }
         }
         client->Stop();
     }
@@ -226,7 +214,7 @@ void VoiceEngine::captureThread(std::wstring id, Channel ch) {
     CoUninitialize();
 }
 
-void VoiceEngine::renderThread(std::wstring id, Ring* ring, bool isMonitor) {
+static void voiceRenderThread(VoiceEngine* ve, std::wstring id, Ring* ring, bool isMonitor) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     DWORD ti = 0; HANDLE task = AvSetMmThreadCharacteristicsW(L"Pro Audio", &ti);
     HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -237,8 +225,8 @@ void VoiceEngine::renderThread(std::wstring id, Ring* ring, bool isMonitor) {
     const char* what = isMonitor ? "Retour casque : " : "Micro virtuel : ";
     if (!client || FAILED(client->GetService(kIID_IAudioRenderClient, rc.putVoid())) || FAILED(client->GetBufferSize(&bufFrames))) {
         if (err.find("0x8889000A") != std::string::npos) err = "périphérique bloqué par une autre appli (Voicemeeter ?)";
-        if (isMonitor) { std::lock_guard<std::mutex> l(statusMx_); monStatus_ = err.empty() ? "service indisponible" : err; }
-        else setStatus(std::string(what) + (err.empty() ? "service indisponible" : err), true);
+        if (isMonitor) ve->setMonitorStatus(err.empty() ? "service indisponible" : err);
+        else ve->setStatus(std::string(what) + (err.empty() ? "service indisponible" : err), true);
     } else {
         BYTE* d = nullptr;
         if (SUCCEEDED(rc->GetBuffer(bufFrames, &d))) rc->ReleaseBuffer(bufFrames, AUDCLNT_BUFFERFLAGS_SILENT);
@@ -247,13 +235,13 @@ void VoiceEngine::renderThread(std::wstring id, Ring* ring, bool isMonitor) {
         float gCur = 0.0f;
         const size_t target = isMonitor ? 192 : 480;              // marge : 4 ms (casque) / 10 ms (micro virtuel)
         const size_t maxFill = target + (isMonitor ? 480 : 1920);  // au-delà, on rattrape le retard
-        while (!stopFlag_) {
+        while (!ve->stopFlag_) {
             if (WaitForSingleObject(ev, 200) != WAIT_OBJECT_0) continue;
             UINT32 pad = 0;
             HRESULT hr = client->GetCurrentPadding(&pad);
             if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
-                if (isMonitor) { std::lock_guard<std::mutex> l(statusMx_); monStatus_ = "casque débranché ou changé"; }
-                else setStatus(std::string(what) + "périphérique débranché", true);
+                if (isMonitor) ve->setMonitorStatus("casque débranché ou changé");
+                else ve->setStatus(std::string(what) + "périphérique débranché", true);
                 break;
             }
             if (FAILED(hr)) continue;
@@ -263,7 +251,7 @@ void VoiceEngine::renderThread(std::wstring id, Ring* ring, bool isMonitor) {
             tmp.assign(avail, 0.0f);
             size_t got = ring->pop(tmp.data(), avail);
             (void)got;
-            float gTarget = isMonitor ? (monitorOn ? monitorVolume.load() : 0.0f) : 1.0f;
+            float gTarget = isMonitor ? (ve->monitorOn ? ve->monitorVolume.load() : 0.0f) : 1.0f;
             if (!isMonitor) gCur = 1.0f;
             if (FAILED(rc->GetBuffer(avail, &d))) continue;
             float* out = reinterpret_cast<float*>(d);
@@ -272,7 +260,7 @@ void VoiceEngine::renderThread(std::wstring id, Ring* ring, bool isMonitor) {
                 for (int c = 0; c < chans; ++c) out[(size_t)i * chans + c] = (c < 2) ? tmp[i] * gCur : 0.0f;
             }
             rc->ReleaseBuffer(avail, 0);
-            if (!isMonitor) latencyMs_ = (float)(ring->size() + pad) / 48.0f + 10.0f;
+            if (!isMonitor) ve->latencyMs_ = (float)(ring->size() + pad) / 48.0f + 10.0f;
         }
         client->Stop();
     }
@@ -282,19 +270,26 @@ void VoiceEngine::renderThread(std::wstring id, Ring* ring, bool isMonitor) {
 }
 
 // ---------------------------------------------------------------------------
+struct WinApp { std::vector<Com<ISimpleAudioVolume>> vols; std::vector<Com<IAudioMeterInformation>> meters; };
+static WinApp* winApp(const std::shared_ptr<void>& h) { return static_cast<WinApp*>(h.get()); }
+
 float AppGroup::peak() const {
-    float p = 0;
-    for (auto& m : meters) { float v = 0; if (m && SUCCEEDED(m->GetPeakValue(&v))) p = std::max(p, v); }
+    float p = 0; auto* w = winApp(h); if (!w) return 0;
+    for (auto& m : w->meters) { float v = 0; if (m && SUCCEEDED(m->GetPeakValue(&v))) p = std::max(p, v); }
     return p;
 }
 void AppGroup::setVolume(float v) {
-    volume = v;
-    for (auto& s : volumes) if (s) s->SetMasterVolume(v, nullptr);
+    volume = v; auto* w = winApp(h); if (!w) return;
+    for (auto& s : w->vols) if (s) s->SetMasterVolume(v, nullptr);
 }
 void AppGroup::setMute(bool m) {
-    mute = m;
-    for (auto& s : volumes) if (s) s->SetMute(m ? TRUE : FALSE, nullptr);
+    mute = m; auto* w = winApp(h); if (!w) return;
+    for (auto& s : w->vols) if (s) s->SetMute(m ? TRUE : FALSE, nullptr);
 }
+
+struct AppMixer::Plat {};
+AppMixer::AppMixer() {}
+AppMixer::~AppMixer() {}
 
 static std::string exeName(DWORD pid) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -311,21 +306,6 @@ static std::string exeName(DWORD pid) {
     }
     CloseHandle(h);
     return out;
-}
-
-static std::string labelFor(const std::string& key) {
-    static const std::map<std::string, std::string> known = {
-        {"discord", "Discord"}, {"spotify", "Spotify"}, {"chrome", "Chrome"}, {"msedge", "Edge"},
-        {"arc", "Arc"}, {"firefox", "Firefox"}, {"brave", "Brave"}, {"opera", "Opera"},
-        {"obs64", "OBS"}, {"vlc", "VLC"}, {"steam", "Steam"}, {"steamwebhelper", "Steam"},
-        {"whatsapp", "WhatsApp"}, {"slack", "Slack"}, {"teams", "Teams"}, {"ms-teams", "Teams"},
-        {"zoom", "Zoom"}, {"dazn", "DAZN"}, {"premiere pro", "Premiere Pro"}, {"notion", "Notion"},
-        {"__system", "Sons système"},
-    };
-    auto it = known.find(key);
-    if (it != known.end()) return it->second;
-    std::string s = key; if (!s.empty()) s[0] = (char)std::toupper((unsigned char)s[0]);
-    return s;
 }
 
 void AppMixer::refresh() {
@@ -355,12 +335,12 @@ void AppMixer::refresh() {
             Com<IAudioMeterInformation> met; sc->QueryInterface(kIID_IAudioMeterInformation, met.putVoid());
             auto it = std::find_if(next.begin(), next.end(), [&](const AppGroup& g) { return g.key == key; });
             if (it == next.end()) {
-                AppGroup g; g.key = key; g.label = labelFor(key);
+                AppGroup g; g.key = key; g.label = appLabelFor(key); g.h = std::make_shared<WinApp>();
                 if (vol) { float v = 1; BOOL m = FALSE; vol->GetMasterVolume(&v); vol->GetMute(&m); g.volume = v; g.mute = m != FALSE; }
                 next.push_back(g); it = next.end() - 1;
             }
-            if (vol) it->volumes.push_back(vol);
-            if (met) it->meters.push_back(met);
+            if (vol) winApp(it->h)->vols.push_back(vol);
+            if (met) winApp(it->h)->meters.push_back(met);
         }
     }
     // Ordre stable : les applis connues d'abord, puis alphabétique, sons système en dernier
@@ -377,11 +357,15 @@ void AppMixer::refresh() {
 }
 
 // ---------------------------------------------------------------------------
-float OutputDevice::peak() const { float v = 0; if (meter) meter->GetPeakValue(&v); return v; }
+struct WinOut { Com<IAudioEndpointVolume> vol; Com<IAudioMeterInformation> meter; };
+static WinOut* winOut(const std::shared_ptr<void>& h) { return static_cast<WinOut*>(h.get()); }
+float OutputDevice::peak() const { float v = 0; auto* w = winOut(h); if (w && w->meter) w->meter->GetPeakValue(&v); return v; }
+void OutputDevice::setVolume(float v) { volume = v; auto* w = winOut(h); if (w && w->vol) w->vol->SetMasterVolumeLevelScalar(v, nullptr); }
+void OutputDevice::setMute(bool m) { mute = m; auto* w = winOut(h); if (w && w->vol) w->vol->SetMute(m ? TRUE : FALSE, nullptr); }
 
 void OutputManager::refresh() {
     std::vector<OutputDevice> next;
-    std::wstring def = defaultDeviceId(false);
+    std::string def = defaultDeviceId(false);
     auto e = enumerator(); if (!e) return;
     Com<IMMDeviceCollection> col;
     if (FAILED(e->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, col.put()))) return;
@@ -389,15 +373,15 @@ void OutputManager::refresh() {
     for (UINT i = 0; i < n; ++i) {
         Com<IMMDevice> d; if (FAILED(col->Item(i, d.put()))) continue;
         LPWSTR id = nullptr; if (FAILED(d->GetId(&id))) continue;
-        OutputDevice o; o.id = id; CoTaskMemFree(id);
+        OutputDevice o; o.id = toUtf8(id); CoTaskMemFree(id);
         o.name = friendlyName(d.get());
-        std::string up = o.name; for (auto& c : up) c = (char)std::toupper((unsigned char)c);
-        o.isVirtual = up.find("CABLE") != std::string::npos || up.find("VOICEMEETER") != std::string::npos ||
-                      up.find("VB-AUDIO") != std::string::npos || up.find("VIRTUAL") != std::string::npos;
+        o.isVirtual = isVirtualDeviceName(o.name);
         o.isDefault = (o.id == def);
-        d->Activate(kIID_IAudioEndpointVolume, CLSCTX_ALL, nullptr, o.vol.putVoid());
-        d->Activate(kIID_IAudioMeterInformation, CLSCTX_ALL, nullptr, o.meter.putVoid());
-        if (o.vol) { BOOL m = FALSE; o.vol->GetMasterVolumeLevelScalar(&o.volume); o.vol->GetMute(&m); o.mute = m != FALSE; }
+        auto w = std::make_shared<WinOut>();
+        d->Activate(kIID_IAudioEndpointVolume, CLSCTX_ALL, nullptr, w->vol.putVoid());
+        d->Activate(kIID_IAudioMeterInformation, CLSCTX_ALL, nullptr, w->meter.putVoid());
+        if (w->vol) { BOOL m = FALSE; w->vol->GetMasterVolumeLevelScalar(&o.volume); w->vol->GetMute(&m); o.mute = m != FALSE; }
+        o.h = w;
         next.push_back(o);
     }
     std::sort(next.begin(), next.end(), [](const OutputDevice& a, const OutputDevice& b) {
@@ -408,42 +392,59 @@ void OutputManager::refresh() {
 }
 
 // ---------------------------------------------------------------------------
-void MirrorEngine::start(const std::wstring& sourceId, const std::vector<std::wstring>& targets) {
+struct MirrorTarget { std::wstring id; std::unique_ptr<Ring> ring; std::thread th; };
+struct MirrorEngine::Plat {
+    std::wstring source;
+    std::vector<std::unique_ptr<MirrorTarget>> targets;
+    std::thread cap;
+    std::atomic<bool> stop{false};
+};
+static void mirrorCaptureThread(MirrorEngine* me);
+static void mirrorRenderThread(MirrorEngine* me, MirrorTarget* t);
+
+MirrorEngine::MirrorEngine() : plat_(new Plat) {}
+MirrorEngine::~MirrorEngine() { stop(); }
+
+void MirrorEngine::start(const std::string& sourceId, const std::vector<std::string>& targets) {
     stop();
-    source_ = sourceId; targetIds_.clear();
-    for (auto& t : targets) if (!t.empty() && t != sourceId) targetIds_.push_back(t);
-    if (source_.empty() || targetIds_.empty()) { setStatus(""); return; }
-    stop_ = false; running_ = true;
+    auto& P = *plat_;
+    P.source = toWide(sourceId);
+    std::vector<std::wstring> ids;
+    for (auto& t : targets) if (!t.empty() && t != sourceId) ids.push_back(toWide(t));
+    if (P.source.empty() || ids.empty()) { setStatus(""); return; }
+    P.stop = false; running_ = true;
     setStatus("Diffusion en cours");
-    for (auto& id : targetIds_) {
-        auto t = std::make_unique<Target>();
+    for (auto& id : ids) {
+        auto t = std::make_unique<MirrorTarget>();
         t->id = id; t->ring = std::make_unique<Ring>(48000 * 2);
-        targets_.push_back(std::move(t));
+        P.targets.push_back(std::move(t));
     }
-    cap_ = std::thread(&MirrorEngine::captureThread, this);
-    for (auto& t : targets_) t->th = std::thread(&MirrorEngine::renderThread, this, t.get());
+    P.cap = std::thread(mirrorCaptureThread, this);
+    for (auto& t : P.targets) t->th = std::thread(mirrorRenderThread, this, t.get());
 }
 
 void MirrorEngine::stop() {
-    stop_ = true;
-    if (cap_.joinable()) cap_.join();
-    for (auto& t : targets_) if (t->th.joinable()) t->th.join();
-    targets_.clear();
+    auto& P = *plat_;
+    P.stop = true;
+    if (P.cap.joinable()) P.cap.join();
+    for (auto& t : P.targets) if (t->th.joinable()) t->th.join();
+    P.targets.clear();
     running_ = false;
 }
 
-void MirrorEngine::captureThread() {
+static void mirrorCaptureThread(MirrorEngine* me) {
+    auto& P = *me->plat_;
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     DWORD ti = 0; HANDLE task = AvSetMmThreadCharacteristicsW(L"Pro Audio", &ti);
     std::string err; int chans = 0;
     // Capture "ce que tu entends" sur la sortie principale (mode loopback, interrogation toutes les 3 ms)
-    auto client = openClient(source_, 2, 200000, nullptr, &chans, &err, true);
+    auto client = openClient(P.source, 2, 200000, nullptr, &chans, &err, true);
     Com<IAudioCaptureClient> cap;
     if (!client || FAILED(client->GetService(kIID_IAudioCaptureClient, cap.putVoid())) || FAILED(client->Start())) {
-        setStatus("Diffusion impossible : " + (err.empty() ? std::string("sortie principale indisponible") : err));
+        me->setStatus("Diffusion impossible : " + (err.empty() ? std::string("sortie principale indisponible") : err));
     } else {
         std::vector<float> st;
-        while (!stop_) {
+        while (!P.stop) {
             Sleep(3);
             UINT32 pkt = 0; HRESULT hr;
             while (SUCCEEDED(hr = cap->GetNextPacketSize(&pkt)) && pkt > 0) {
@@ -453,9 +454,9 @@ void MirrorEngine::captureThread() {
                 if (flags & AUDCLNT_BUFFERFLAGS_SILENT) std::fill(st.begin(), st.end(), 0.0f);
                 else memcpy(st.data(), data, st.size() * sizeof(float));
                 cap->ReleaseBuffer(frames);
-                for (auto& t : targets_) t->ring->push(st.data(), st.size());
+                for (auto& t : P.targets) t->ring->push(st.data(), st.size());
             }
-            if (hr == AUDCLNT_E_DEVICE_INVALIDATED) { setStatus("Sortie principale changée"); break; }
+            if (hr == AUDCLNT_E_DEVICE_INVALIDATED) { me->setStatus("Sortie principale changée"); break; }
         }
         client->Stop();
     }
@@ -463,7 +464,8 @@ void MirrorEngine::captureThread() {
     CoUninitialize();
 }
 
-void MirrorEngine::renderThread(Target* t) {
+static void mirrorRenderThread(MirrorEngine* me, MirrorTarget* t) {
+    auto& P = *me->plat_;
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     DWORD ti = 0; HANDLE task = AvSetMmThreadCharacteristicsW(L"Pro Audio", &ti);
     HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -472,18 +474,18 @@ void MirrorEngine::renderThread(Target* t) {
     Com<IAudioRenderClient> rc; UINT32 bufFrames = 0;
     if (!client || FAILED(client->GetService(kIID_IAudioRenderClient, rc.putVoid())) || FAILED(client->GetBufferSize(&bufFrames))) {
         if (err.find("0x8889000A") != std::string::npos) err = "bloquée par une autre appli";
-        setStatus("Une sortie de diffusion est indisponible : " + err);
+        me->setStatus("Une sortie de diffusion est indisponible : " + err);
     } else {
         BYTE* d = nullptr;
         if (SUCCEEDED(rc->GetBuffer(bufFrames, &d))) rc->ReleaseBuffer(bufFrames, AUDCLNT_BUFFERFLAGS_SILENT);
         client->Start();
         std::vector<float> tmp;
         const size_t target = 960 * 2, maxFill = target + 4800 * 2; // marge 20 ms, rattrapage au-delà de 120 ms
-        while (!stop_) {
+        while (!P.stop) {
             if (WaitForSingleObject(ev, 200) != WAIT_OBJECT_0) continue;
             UINT32 pad = 0;
             HRESULT hr = client->GetCurrentPadding(&pad);
-            if (hr == AUDCLNT_E_DEVICE_INVALIDATED) { setStatus("Une sortie de diffusion a été débranchée"); break; }
+            if (hr == AUDCLNT_E_DEVICE_INVALIDATED) { me->setStatus("Une sortie de diffusion a été débranchée"); break; }
             if (FAILED(hr)) continue;
             UINT32 avail = bufFrames - pad; if (!avail) continue;
             size_t have = t->ring->size();

@@ -1,2 +1,4 @@
 build/
+build-mac/
 third_party/
+ci/

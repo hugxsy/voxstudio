@@ -1,62 +1,16 @@
-// Vox Studio V2 - interface (Dear ImGui + DirectX 11), design noir et orange
-#include "win_audio.h"
+// Vox Studio - interface commune (Dear ImGui), design noir et orange
+#include "ui.h"
+#include "audio_api.h"
 #include "settings.h"
 #include "updater.h"
 #include "imgui.h"
 #include "imgui_internal.h"
-#include "imgui_impl_win32.h"
-#include "imgui_impl_dx11.h"
-#include <d3d11.h>
 #include <cstdio>
 #include <complex>
 #include <functional>
 #include <string>
 #include <vector>
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
-
-// ============================================================ DirectX 11
-static ID3D11Device* gDev = nullptr;
-static ID3D11DeviceContext* gCtx = nullptr;
-static IDXGISwapChain* gSwap = nullptr;
-static ID3D11RenderTargetView* gRtv = nullptr;
-static UINT gResizeW = 0, gResizeH = 0;
-
-static void createRT() {
-    ID3D11Texture2D* back = nullptr;
-    gSwap->GetBuffer(0, IID_PPV_ARGS(&back));
-    if (back) { gDev->CreateRenderTargetView(back, nullptr, &gRtv); back->Release(); }
-}
-static void cleanupRT() { if (gRtv) { gRtv->Release(); gRtv = nullptr; } }
-static bool createDevice(HWND hwnd) {
-    DXGI_SWAP_CHAIN_DESC sd{};
-    sd.BufferCount = 2;
-    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferDesc.RefreshRate.Numerator = 60; sd.BufferDesc.RefreshRate.Denominator = 1;
-    sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
-    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.OutputWindow = hwnd; sd.SampleDesc.Count = 1; sd.Windowed = TRUE;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-    D3D_FEATURE_LEVEL fl;
-    const D3D_FEATURE_LEVEL fls[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
-    HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, fls, 2, D3D11_SDK_VERSION, &sd, &gSwap, &gDev, &fl, &gCtx);
-    if (FAILED(hr)) hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, fls, 2, D3D11_SDK_VERSION, &sd, &gSwap, &gDev, &fl, &gCtx);
-    if (FAILED(hr)) return false;
-    createRT();
-    return true;
-}
-static void cleanupDevice() { cleanupRT(); if (gSwap) gSwap->Release(); if (gCtx) gCtx->Release(); if (gDev) gDev->Release(); }
-
-static LRESULT WINAPI WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
-    if (ImGui_ImplWin32_WndProcHandler(h, msg, w, l)) return true;
-    switch (msg) {
-    case WM_SIZE: if (w == SIZE_MINIMIZED) return 0; gResizeW = LOWORD(l); gResizeH = HIWORD(l); return 0;
-    case WM_GETMINMAXINFO: { auto* mm = (MINMAXINFO*)l; mm->ptMinTrackSize = {1100, 700}; return 0; }
-    case WM_SYSCOMMAND: if ((w & 0xfff0) == SC_KEYMENU) return 0; break;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
-    }
-    return DefWindowProcW(h, msg, w, l);
-}
+#include <algorithm>
 
 // ============================================================ Thème
 namespace col {
@@ -78,6 +32,7 @@ static ImU32 U(const ImVec4& c, float a = 1.0f) { return ImGui::GetColorU32(ImVe
 
 static ImFont *fBody, *fSmall, *fMed, *fTitle, *fHuge;
 static float gDpi = 1.0f;
+static float gFontScale = 1.0f;   // Retina : polices rendues en haute densité
 static float S(float v) { return v * gDpi; }
 
 static void setupStyle() {
@@ -100,19 +55,28 @@ static void setupStyle() {
 
 static void loadFonts(ImGuiIO& io) {
     static const ImWchar ranges[] = {0x0020, 0x00FF, 0x0152, 0x0153, 0x2010, 0x2027, 0x2190, 0x21FF, 0x2212, 0x2212, 0x25A0, 0x25FF, 0x2713, 0x2713, 0};
-    auto pick = [](std::initializer_list<const char*> paths) -> const char* {
-        for (auto p : paths) if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) return p;
+    auto exists = [](const char* p) { FILE* f = fopen(p, "rb"); if (f) fclose(f); return f != nullptr; };
+    auto pick = [&](std::initializer_list<const char*> paths) -> const char* {
+        for (auto p : paths) if (exists(p)) return p;
         return nullptr;
     };
+#ifdef _WIN32
     const char* reg = pick({"C:\\Windows\\Fonts\\SegUIVar.ttf", "C:\\Windows\\Fonts\\segoeui.ttf"});
     const char* semi = pick({"C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", "C:\\Windows\\Fonts\\segoeui.ttf"});
     const char* bold = pick({"C:\\Windows\\Fonts\\segoeuib.ttf", "C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeui.ttf"});
+#else
+    // macOS : polices système (SF Pro si présente, sinon Helvetica Neue / Arial)
+    const char* reg = pick({"/System/Library/Fonts/SFNS.ttf", "/Library/Fonts/SF-Pro-Text-Regular.otf", "/System/Library/Fonts/Supplemental/Arial.ttf"});
+    const char* semi = pick({"/Library/Fonts/SF-Pro-Text-Semibold.otf", "/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"});
+    const char* bold = pick({"/Library/Fonts/SF-Pro-Display-Bold.otf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/System/Library/Fonts/SFNS.ttf"});
+#endif
     ImFontConfig cfg; cfg.OversampleH = 2; cfg.OversampleV = 2;
-    auto ld = [&](const char* p, float sz) -> ImFont* { return p ? io.Fonts->AddFontFromFileTTF(p, S(sz), &cfg, ranges) : nullptr; };
+    auto ld = [&](const char* p, float sz) -> ImFont* { return p ? io.Fonts->AddFontFromFileTTF(p, S(sz) * gFontScale, &cfg, ranges) : nullptr; };
     fBody = ld(reg, 17); fSmall = ld(reg, 14); fMed = ld(semi, 17); fTitle = ld(bold, 30); fHuge = ld(bold, 22);
     if (!fBody) fBody = io.Fonts->AddFontDefault();
     for (ImFont** f : {&fSmall, &fMed, &fTitle, &fHuge}) if (!*f) *f = fBody;
     io.FontDefault = fBody;
+    if (gFontScale != 1.0f) io.FontGlobalScale = 1.0f / gFontScale;
 }
 
 // ============================================================ Widgets maison
@@ -388,11 +352,11 @@ struct App {
     float inHold = 0, outHold = 0;
     double lastRefresh = -10, lastDevRefresh = -10, lastRetry = 0, lastSave = 0;
     bool dirty = false, wantRunning = false;
-    std::wstring lastDefault;
+    std::string lastDefault;
 
     void refreshDevices() { inputs = listDevices(true); renders = listDevices(false); }
     void autoPick() {
-        auto has = [](const std::vector<DeviceInfo>& v, const std::wstring& id) {
+        auto has = [](const std::vector<DeviceInfo>& v, const std::string& id) {
             for (auto& d : v)
                 if (d.id == id) return true;
             return false;
@@ -401,13 +365,13 @@ struct App {
             st.inputId.clear();
             for (auto& d : inputs) if (nameHas(d.name, "MOTU")) { st.inputId = d.id; break; }
             if (st.inputId.empty()) {
-                std::wstring def = defaultDeviceId(true);
-                for (auto& d : inputs) if (d.id == def && !nameHas(d.name, "CABLE") && !nameHas(d.name, "VOICEMEETER")) st.inputId = d.id;
+                std::string def = defaultDeviceId(true);
+                for (auto& d : inputs) if (d.id == def && !isVirtualDeviceName(d.name)) st.inputId = d.id;
             }
         }
         if (!has(renders, st.cableId)) {
             st.cableId.clear();
-            for (auto& d : renders) if (nameHas(d.name, "CABLE Input")) { st.cableId = d.id; break; }
+            for (auto& d : renders) if (nameHas(d.name, "CABLE Input") || nameHas(d.name, "BlackHole")) { st.cableId = d.id; break; }
         }
         if (!st.monitorId.empty() && !has(renders, st.monitorId)) st.monitorId.clear();
         if (st.monitorId.empty()) for (auto& d : renders) if (nameHas(d.name, "MOTU")) { st.monitorId = d.id; break; }
@@ -420,9 +384,9 @@ struct App {
     void stopEngine() { engine.stop(); wantRunning = false; }
     void restartIfRunning() { if (wantRunning) startEngine(); }
     void applyMirror() {
-        std::wstring def = defaultDeviceId(false);
+        std::string def = defaultDeviceId(false);
         lastDefault = def;
-        std::vector<std::wstring> t;
+        std::vector<std::string> t;
         for (auto& m : st.mirrors) if (m != def) t.push_back(m);
         if (t.empty()) mirror.stop(); else mirror.start(def, t);
     }
@@ -918,8 +882,8 @@ static void drawMixer(App& a) {
     bool first = true;
     if (def) {
         strip("__master", "Général", "sortie principale", &def->volume, &def->mute, def->peak(),
-              [&](float v) { def->volume = v; if (def->vol) def->vol->SetMasterVolumeLevelScalar(v, nullptr); },
-              [&](bool m) { def->mute = m; if (def->vol) def->vol->SetMute(m, nullptr); });
+              [&](float v) { def->setVolume(v); },
+              [&](bool m) { def->setMute(m); });
         first = false;
     }
     for (auto& g : gs) {
@@ -947,7 +911,7 @@ static void drawOutputs(App& a) {
         int row = 0;
         for (auto& d : a.outputs.devices()) {
             if (d.isVirtual && !a.st.showVirtual) continue;
-            ImGui::PushID(toUtf8(d.id.c_str()).c_str());
+            ImGui::PushID(d.id.c_str());
             if (row++) { ImVec2 lp = ImGui::GetCursorScreenPos(); ImGui::GetWindowDrawList()->AddLine(lp, ImVec2(lp.x + cw, lp.y), U(col::line), 1); ImGui::Dummy(ImVec2(0, S(6))); }
             ImVec2 p = ImGui::GetCursorScreenPos();
             float nameW = cw * 0.38f;
@@ -979,7 +943,7 @@ static void drawOutputs(App& a) {
             float sw = cw - nameW - S(16) - S(250);
             ImGui::BeginGroup();
             float v = d.volume * 100;
-            if (Slim("Volume", &v, 0, 100, "%.0f %%", 50, sw) && d.vol) { d.volume = v / 100; d.vol->SetMasterVolumeLevelScalar(d.volume, nullptr); }
+            if (Slim("Volume", &v, 0, 100, "%.0f %%", 50, sw)) d.setVolume(v / 100);
             hMeter(d.mute ? 0 : d.peak(), nullptr, ImVec2(sw, S(3)));
             ImGui::EndGroup();
 
@@ -999,7 +963,7 @@ static void drawOutputs(App& a) {
             } else ImGui::Dummy(ImVec2(S(150), S(28)));
             ImGui::EndGroup();
             ImGui::SameLine(0, S(12));
-            if (Pill(d.mute ? "Muet" : "Son", d.mute, ImVec2(S(70), S(32)), &col::red) && d.vol) { d.mute = !d.mute; d.vol->SetMute(d.mute, nullptr); }
+            if (Pill(d.mute ? "Muet" : "Son", d.mute, ImVec2(S(70), S(32)), &col::red)) d.setMute(!d.mute);
             ImGui::Dummy(ImVec2(0, S(4)));
             ImGui::PopID();
         }
@@ -1024,7 +988,7 @@ static void drawOutputs(App& a) {
 static void drawUpdateCard(App& a, float cw);
 
 // ------------------------------------------------------------ Page Réglages
-static bool deviceCombo(const char* id, const std::vector<DeviceInfo>& devs, std::wstring& sel, const char* none = nullptr) {
+static bool deviceCombo(const char* id, const std::vector<DeviceInfo>& devs, std::string& sel, const char* none = nullptr) {
     std::string cur = none ? none : "(aucun)";
     for (auto& d : devs) if (d.id == sel) cur = d.name;
     bool changed = false;
@@ -1158,46 +1122,20 @@ static void drawUpdateCard(App& a, float cw) {
     endCard();
 }
 
-// ============================================================ main
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
-    bool afterUpdate = cmdLine && wcsstr(cmdLine, L"--updated");
-    HANDLE single = CreateMutexW(nullptr, TRUE, L"VoxStudio.SingleInstance");
-    for (int i = 0; afterUpdate && GetLastError() == ERROR_ALREADY_EXISTS && i < 100; ++i) { // l'ancienne version se ferme
-        CloseHandle(single); Sleep(100);
-        single = CreateMutexW(nullptr, TRUE, L"VoxStudio.SingleInstance");
-    }
-    Updater::cleanupOld();
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        HWND w = FindWindowW(L"VoxStudioWnd", nullptr);
-        if (w) { ShowWindow(w, SW_RESTORE); SetForegroundWindow(w); }
-        return 0;
-    }
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    ImGui_ImplWin32_EnableDpiAwareness();
 
-    WNDCLASSEXW wc = {sizeof(wc), CS_CLASSDC, WndProc, 0, 0, hInst, LoadIconW(hInst, MAKEINTRESOURCEW(1)), LoadCursorW(nullptr, IDC_ARROW), nullptr, nullptr, L"VoxStudioWnd", nullptr};
-    wc.hIconSm = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
-    RegisterClassExW(&wc);
-    gDpi = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
-    HWND hwnd = CreateWindowW(wc.lpszClassName, L"Vox Studio", WS_OVERLAPPEDWINDOW, 80, 60, (int)S(1400), (int)S(900), nullptr, nullptr, hInst, nullptr);
-    // Barre de titre sombre (Windows 10 20H1+ / 11)
-    { BOOL dark = TRUE; typedef HRESULT(WINAPI * DwmSet)(HWND, DWORD, LPCVOID, DWORD);
-      if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) { if (auto f = (DwmSet)GetProcAddress(dwm, "DwmSetWindowAttribute")) { f(hwnd, 20, &dark, sizeof dark); COLORREF c = RGB(11, 11, 12); f(hwnd, 35, &c, sizeof c); } } }
-    if (!createDevice(hwnd)) { cleanupDevice(); UnregisterClassW(wc.lpszClassName, hInst); return 1; }
-    ShowWindow(hwnd, SW_SHOWDEFAULT);
-    UpdateWindow(hwnd);
-
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
+// ============================================================ Points d'entrée pour les plateformes
+void uiSetup(float dpi, float fontScale) {
+    gDpi = dpi; gFontScale = fontScale;
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     setupStyle();
     ImGui::GetStyle().ScaleAllSizes(gDpi);
     loadFonts(io);
-    ImGui_ImplWin32_Init(hwnd);
-    ImGui_ImplDX11_Init(gDev, gCtx);
+}
 
-    App app;
+App* appCreate() {
+    App* a = new App;
+    App& app = *a;
     bool had = loadSettings(app.st, app.engine.params);
     if (!had || app.st.version < 4) { dsp::applyPreset(app.engine.params, dsp::Preset::C214Podcast); app.st.preset = 0; app.st.version = 4; app.dirty = true; }
     app.refreshDevices();
@@ -1206,85 +1144,63 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     app.outputs.refresh();
     if (app.st.autoStart && !app.st.inputId.empty() && !app.st.cableId.empty()) app.startEngine();
     app.applyMirror();
+    return a;
+}
 
-    std::vector<float> ana(16384);
-    bool done = false;
-    while (!done) {
-        MSG msg;
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&msg); DispatchMessageW(&msg);
-            if (msg.message == WM_QUIT) done = true;
-        }
-        if (done) break;
-        if (IsIconic(hwnd)) { Sleep(50); continue; }
-        if (gResizeW) { cleanupRT(); gSwap->ResizeBuffers(0, gResizeW, gResizeH, DXGI_FORMAT_UNKNOWN, 0); gResizeW = gResizeH = 0; createRT(); }
-
-        double now = ImGui::GetTime();
-        if (now - app.lastRefresh > 1.0 && !ImGui::IsAnyItemActive()) {
-            app.mixer.refresh(); app.outputs.refresh(); app.lastRefresh = now;
-            std::wstring def = defaultDeviceId(false);
-            if (def != app.lastDefault) app.applyMirror();   // la sortie principale a changé
-        }
-        if (now - app.lastDevRefresh > 5.0 && !ImGui::IsAnyItemActive()) { app.refreshDevices(); app.lastDevRefresh = now; }
-        if (app.wantRunning && app.engine.failed() && now - app.lastRetry > 3.0) { app.lastRetry = now; app.refreshDevices(); app.autoPick(); app.startEngine(); }
-        if (app.dirty && now - app.lastSave > 1.0) { saveSettings(app.st, app.engine.params); app.dirty = false; app.lastSave = now; }
-
-        if (now - app.lastUpdateCheck > 6 * 3600.0) { app.lastUpdateCheck = now; app.updater.checkAsync(); }
-        if (app.updater.state() == Updater::Ready && !app.quitForUpdate) {
-            app.quitForUpdate = true;
-            saveSettings(app.st, app.engine.params);
-            app.mirror.stop(); app.engine.stop();
-            if (single) { CloseHandle(single); single = nullptr; }
-            app.updater.relaunch();
-            ExitProcess(0);   // fermeture immédiate : l'ancienne version ne doit plus rien traiter
-        }
-
-        size_t n = app.engine.readAnalysis(ana.data(), ana.size());
-        if (n) app.spec.feed(ana.data(), n);
-        if (app.st.page == 0) app.spec.compute(io.DeltaTime);
-
-        ImGui_ImplDX11_NewFrame();
-        ImGui_ImplWin32_NewFrame();
-        ImGui::NewFrame();
-
-        const ImGuiViewport* vp = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(vp->WorkPos);
-        ImGui::SetNextWindowSize(vp->WorkSize);
-        ImGui::Begin("##main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
-        float sideW = S(250);
-        drawSidebar(app, sideW);
-        ImGui::SameLine(0, 0);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(40), S(34)));
-        ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding);
-        drawUpdateBanner(app);
-        switch (app.st.page) {
-        case 0: drawVoice(app); break;
-        case 1: drawMixer(app); break;
-        case 2: drawOutputs(app); break;
-        default: drawSettings(app); break;
-        }
-        ImGui::EndChild();
-        ImGui::PopStyleVar();
-        ImGui::End();
-
-        ImGui::Render();
-        const float clear[4] = {0, 0, 0, 1};
-        gCtx->OMSetRenderTargets(1, &gRtv, nullptr);
-        gCtx->ClearRenderTargetView(gRtv, clear);
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        gSwap->Present(1, 0);
+void appTick(App* a) {
+    App& app = *a;
+    double now = ImGui::GetTime();
+    if (now - app.lastRefresh > 1.0 && !ImGui::IsAnyItemActive()) {
+        app.mixer.refresh(); app.outputs.refresh(); app.lastRefresh = now;
+        std::string def = defaultDeviceId(false);
+        if (def != app.lastDefault) app.applyMirror();   // la sortie principale a changé
     }
+    if (now - app.lastDevRefresh > 5.0 && !ImGui::IsAnyItemActive()) { app.refreshDevices(); app.lastDevRefresh = now; }
+    if (app.wantRunning && app.engine.failed() && now - app.lastRetry > 3.0) { app.lastRetry = now; app.refreshDevices(); app.autoPick(); app.startEngine(); }
+    if (app.dirty && now - app.lastSave > 1.0) { saveSettings(app.st, app.engine.params); app.dirty = false; app.lastSave = now; }
+    if (now - app.lastUpdateCheck > 6 * 3600.0) { app.lastUpdateCheck = now; app.updater.checkAsync(); }
 
-    saveSettings(app.st, app.engine.params);
-    app.mirror.stop();
-    app.engine.stop();
-    ImGui_ImplDX11_Shutdown();
-    ImGui_ImplWin32_Shutdown();
-    ImGui::DestroyContext();
-    cleanupDevice();
-    DestroyWindow(hwnd);
-    UnregisterClassW(wc.lpszClassName, hInst);
-    CoUninitialize();
-    if (single) CloseHandle(single);
-    return 0;
+    static std::vector<float> ana(16384);
+    size_t n = app.engine.readAnalysis(ana.data(), ana.size());
+    if (n) app.spec.feed(ana.data(), n);
+    if (app.st.page == 0) app.spec.compute(ImGui::GetIO().DeltaTime);
+}
+
+void appDraw(App* a) {
+    App& app = *a;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::Begin("##main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    float sideW = S(250);
+    drawSidebar(app, sideW);
+    ImGui::SameLine(0, 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(40), S(34)));
+    ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding);
+    drawUpdateBanner(app);
+    switch (app.st.page) {
+    case 0: drawVoice(app); break;
+    case 1: drawMixer(app); break;
+    case 2: drawOutputs(app); break;
+    default: drawSettings(app); break;
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::End();
+}
+
+bool appWantsRelaunch(App* a) { return a->updater.state() == Updater::Ready && !a->quitForUpdate; }
+
+void appPrepareExit(App* a) {
+    a->quitForUpdate = true;
+    saveSettings(a->st, a->engine.params);
+    a->mirror.stop();
+    a->engine.stop();
+}
+
+bool appRelaunch(App* a) { return a->updater.relaunch(); }
+
+void appDestroy(App* a) {
+    if (!a->quitForUpdate) appPrepareExit(a);
+    delete a;
 }

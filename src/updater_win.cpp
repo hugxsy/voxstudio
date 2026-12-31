@@ -1,4 +1,4 @@
-// Vox Studio - mises à jour (WinHTTP)
+// Vox Studio - mises à jour : partie Windows (WinHTTP, remplacement de l'exe)
 #include "updater.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -17,7 +17,7 @@ static std::wstring widen(const std::string& s) {
 }
 
 // GET HTTPS, suit les redirections. progress : 0..1 si la taille est connue.
-static bool httpGet(const std::string& url, std::vector<char>& out, std::string& err, std::atomic<float>* progress = nullptr) {
+bool Updater::httpGet(const std::string& url, std::vector<char>& out, std::string& err, std::atomic<float>* progress) {
     std::wstring wurl = widen(url);
     URL_COMPONENTS uc{}; uc.dwStructSize = sizeof uc;
     wchar_t host[256], path[2048];
@@ -63,39 +63,6 @@ static bool httpGet(const std::string& url, std::vector<char>& out, std::string&
     return ok;
 }
 
-// Extraction JSON minimale : valeur texte qui suit "key": à partir de pos
-static std::string jsonString(const std::string& j, const std::string& key, size_t from = 0, size_t* at = nullptr) {
-    std::string k = "\"" + key + "\"";
-    size_t p = j.find(k, from);
-    if (p == std::string::npos) return {};
-    p = j.find(':', p + k.size()); if (p == std::string::npos) return {};
-    p = j.find('"', p); if (p == std::string::npos) return {};
-    std::string v;
-    for (size_t i = p + 1; i < j.size(); ++i) {
-        char ch = j[i];
-        if (ch == '\\' && i + 1 < j.size()) {
-            char n = j[++i];
-            if (n == 'n') v += '\n'; else if (n == 'r') {} else if (n == 't') v += ' ';
-            else if (n == 'u' && i + 4 < j.size()) { // \uXXXX -> UTF-8
-                unsigned cp = (unsigned)strtoul(j.substr(i + 1, 4).c_str(), nullptr, 16); i += 4;
-                if (cp < 0x80) v += (char)cp;
-                else if (cp < 0x800) { v += (char)(0xC0 | (cp >> 6)); v += (char)(0x80 | (cp & 0x3F)); }
-                else { v += (char)(0xE0 | (cp >> 12)); v += (char)(0x80 | ((cp >> 6) & 0x3F)); v += (char)(0x80 | (cp & 0x3F)); }
-            } else v += n;
-        } else if (ch == '"') { if (at) *at = i; return v; }
-        else v += ch;
-    }
-    return v;
-}
-
-bool Updater::versionNewer(const std::string& a, const std::string& b) {
-    int x[3] = {0, 0, 0}, y[3] = {0, 0, 0};
-    sscanf(a.c_str() + (a.size() && (a[0] == 'v' || a[0] == 'V')), "%d.%d.%d", &x[0], &x[1], &x[2]);
-    sscanf(b.c_str() + (b.size() && (b[0] == 'v' || b[0] == 'V')), "%d.%d.%d", &y[0], &y[1], &y[2]);
-    for (int i = 0; i < 3; ++i) if (x[i] != y[i]) return x[i] > y[i];
-    return false;
-}
-
 static std::wstring exePath() {
     wchar_t b[MAX_PATH]; GetModuleFileNameW(nullptr, b, MAX_PATH); return b;
 }
@@ -113,49 +80,19 @@ void Updater::cleanupOld() {
     DeleteFileW(sibling(L"VoxStudio.new.exe").c_str());
 }
 
-void Updater::checkAsync() {
-    State s = state_;
-    if (s == Checking || s == Downloading || s == Ready) return;
-    if (th_.joinable()) th_.join();
-    state_ = Checking;
-    th_ = std::thread(&Updater::run, this, false);
-}
-void Updater::installAsync() {
-    if (state_ != Available) return;
-    if (th_.joinable()) th_.join();
-    state_ = Downloading; progress_ = 0;
-    th_ = std::thread(&Updater::run, this, true);
-}
-
-void Updater::run(bool install) {
-    std::string err;
-    if (!install) {
-        std::vector<char> body;
-        std::string murl = std::string(VOX_MANIFEST_URL) + "?t=" + std::to_string(GetTickCount64()); // contourne le cache du CDN
-        if (!httpGet(murl, body, err)) { std::lock_guard<std::mutex> l(mx_); error_ = err; state_ = Failed; return; }
-        std::string j(body.begin(), body.end());
-        std::string tag = jsonString(j, "version"), notes = jsonString(j, "notes"), url = jsonString(j, "url");
-        std::lock_guard<std::mutex> l(mx_);
-        latest_ = tag; notes_ = notes; url_ = url;
-        if (tag.empty() || url.empty()) { error_ = "manifeste de version incomplet"; state_ = Failed; }
-        else state_ = versionNewer(tag, VOX_VERSION) ? Available : UpToDate;
-        return;
-    }
-    std::string url; { std::lock_guard<std::mutex> l(mx_); url = url_; }
-    std::vector<char> bin;
-    if (!httpGet(url, bin, err, &progress_)) { std::lock_guard<std::mutex> l(mx_); error_ = err; state_ = Failed; return; }
-    if (bin.size() < 200000 || bin[0] != 'M' || bin[1] != 'Z') { std::lock_guard<std::mutex> l(mx_); error_ = "fichier téléchargé invalide"; state_ = Failed; return; }
+bool Updater::installPackage(const std::vector<char>& bin, std::string& err) {
+    if (bin.size() < 200000 || bin[0] != 'M' || bin[1] != 'Z') { err = "fichier téléchargé invalide"; return false; }
     std::wstring cur = exePath(), nw = sibling(L"VoxStudio.new.exe"), old = sibling(L"VoxStudio.old.exe");
     FILE* f = _wfopen(nw.c_str(), L"wb");
-    if (!f || fwrite(bin.data(), 1, bin.size(), f) != bin.size()) { if (f) fclose(f); std::lock_guard<std::mutex> l(mx_); error_ = "écriture impossible dans le dossier de Vox Studio"; state_ = Failed; return; }
+    if (!f || fwrite(bin.data(), 1, bin.size(), f) != bin.size()) { if (f) fclose(f); err = "écriture impossible dans le dossier de Vox Studio"; return false; }
     fclose(f);
     // Windows autorise à renommer un exe en cours d'exécution : on met l'ancien de côté
     DeleteFileW(old.c_str());
     if (!MoveFileExW(cur.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING) || !MoveFileExW(nw.c_str(), cur.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         MoveFileExW(old.c_str(), cur.c_str(), 0); // retour arrière
-        std::lock_guard<std::mutex> l(mx_); error_ = "remplacement impossible"; state_ = Failed; return;
+        err = "remplacement impossible"; return false;
     }
-    progress_ = 1; state_ = Ready;
+    return true;
 }
 
 bool Updater::relaunch() {

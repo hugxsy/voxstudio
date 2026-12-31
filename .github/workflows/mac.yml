@@ -1,0 +1,45 @@
+name: Build macOS
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'res/**', 'build_mac.sh', '.github/workflows/mac.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: mac-build, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilation
+        id: build
+        run: |
+          set -o pipefail
+          mkdir -p ci
+          ./build_mac.sh 2>&1 | tee ci/mac-build.log
+      - name: Journal en cas d'échec (branche ci-logs)
+        if: failure()
+        run: |
+          git config user.name "vox-ci"; git config user.email "vox-ci@users.noreply.github.com"
+          cp ci/mac-build.log /tmp/mac-build.log || echo "pas de journal" > /tmp/mac-build.log
+          git checkout --orphan ci-logs
+          git rm -rfq . || true
+          cp /tmp/mac-build.log mac-build.log
+          echo "${GITHUB_SHA}" > commit.txt
+          git add mac-build.log commit.txt
+          git commit -qm "journal de build ${GITHUB_SHA}"
+          git push -f origin ci-logs
+      - name: Publication
+        run: |
+          VERSION=$(sed -n 's/#define VOX_VERSION "\(.*\)"/\1/p' src/updater.h)
+          ZIP=release/VoxStudio-mac-$VERSION.zip
+          git config user.name "vox-ci"; git config user.email "vox-ci@users.noreply.github.com"
+          git pull -q --rebase origin main
+          cp build-mac/VoxStudio-mac.zip "$ZIP"
+          NOTES=$(sed -n 's/.*"notes": "\(.*\)".*/\1/p' release/latest.json)
+          printf '{\n  "version": "%s",\n  "url": "https://raw.githubusercontent.com/hugxsy/voxstudio/main/%s",\n  "notes": "%s"\n}\n' "$VERSION" "$ZIP" "$NOTES" > release/latest-mac.json
+          cp ci/mac-build.log release/mac-build.log
+          git add "$ZIP" release/latest-mac.json release/mac-build.log
+          git commit -qm "macOS $VERSION (build automatique)" || exit 0
+          git push origin HEAD:main

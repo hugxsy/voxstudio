@@ -5,9 +5,14 @@
 #include <mutex>
 #include <thread>
 
-#define VOX_VERSION "2.3.2"
-// Manifeste publié dans le dépôt GitHub : release/latest.json
+#define VOX_VERSION "2.4.0"
+// Manifestes publiés dans le dépôt GitHub : release/latest.json (Windows), release/latest-mac.json (macOS)
+#ifdef __APPLE__
+#define VOX_MANIFEST_URL "https://raw.githubusercontent.com/hugxsy/voxstudio/main/release/latest-mac.json"
+#else
 #define VOX_MANIFEST_URL "https://raw.githubusercontent.com/hugxsy/voxstudio/main/release/latest.json"
+#endif
+#include <vector>
 
 class Updater {
 public:
@@ -21,7 +26,10 @@ public:
     std::string error() { std::lock_guard<std::mutex> l(mx_); return error_; }
     float progress() const { return progress_.load(); }
     bool relaunch();                   // lance la nouvelle version (l'appelant doit quitter ensuite)
-    static void cleanupOld();          // supprime VoxStudio.old.exe au démarrage
+    static void cleanupOld();          // supprime l'ancienne version mise de côté
+    // implémentés par plateforme (updater_win.cpp / updater_mac.mm)
+    static bool httpGet(const std::string& url, std::vector<char>& out, std::string& err, std::atomic<float>* progress = nullptr);
+    static bool installPackage(const std::vector<char>& data, std::string& err);   // remplace l'appli installée
     static bool versionNewer(const std::string& a, const std::string& b); // a > b ?
     ~Updater() { if (th_.joinable()) th_.join(); }
 

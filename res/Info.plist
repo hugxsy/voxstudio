@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Vox Studio</string>
+    <key>CFBundleDisplayName</key><string>Vox Studio</string>
+    <key>CFBundleIdentifier</key><string>com.hugxsy.voxstudio</string>
+    <key>CFBundleExecutable</key><string>VoxStudio</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>__VERSION__</string>
+    <key>CFBundleVersion</key><string>__VERSION__</string>
+    <key>LSMinimumSystemVersion</key><string>14.2</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSMicrophoneUsageDescription</key><string>Vox Studio traite la voix de ton micro et l'envoie vers Discord, OBS ou ton casque.</string>
+    <key>NSAudioCaptureUsageDescription</key><string>Vox Studio capte le son de chaque appli pour régler son volume indépendamment.</string>
+</dict>
+</plist>
