@@ -10,6 +10,7 @@ concurrency: { group: mac-build, cancel-in-progress: true }
 jobs:
   build:
     runs-on: macos-15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Compilation
