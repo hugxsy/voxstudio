@@ -201,11 +201,11 @@ src/ui.cpp:28:21: warning: unused variable 'green' [-Wunused-const-variable]
       |                     ^~~~~
 15 warnings generated.
 build-mac/VoxStudio.app: replacing existing signature
-OK 2.4.1
+OK 2.4.2
 total 2560
-drwxr-xr-x   6 runner  staff      192 Dec 31 13:07 .
-drwxr-xr-x  15 runner  staff      480 Dec 31 13:07 ..
-drwxr-xr-x  12 runner  staff      384 Dec 31 13:07 AppIcon.iconset
-drwxr-xr-x  20 runner  staff      640 Dec 31 13:07 obj
--rw-r--r--   1 runner  staff  1308346 Dec 31 13:07 VoxStudio-mac.zip
-drwxr-xr-x   3 runner  staff       96 Dec 31 13:07 VoxStudio.app
+drwxr-xr-x   6 runner  staff      192 Dec 31 13:18 .
+drwxr-xr-x  15 runner  staff      480 Dec 31 13:17 ..
+drwxr-xr-x  12 runner  staff      384 Dec 31 13:18 AppIcon.iconset
+drwxr-xr-x  20 runner  staff      640 Dec 31 13:18 obj
+-rw-r--r--   1 runner  staff  1308706 Dec 31 13:18 VoxStudio-mac.zip
+drwxr-xr-x   3 runner  staff       96 Dec 31 13:17 VoxStudio.app

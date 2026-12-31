@@ -1,5 +1,5 @@
 {
-  "version": "2.4.1",
-  "url": "https://raw.githubusercontent.com/hugxsy/voxstudio/main/release/VoxStudio-mac-2.4.1.zip",
-  "notes": "Mac : son des applis en vraie stéréo (corrige le son mono quand on règle le volume d'une appli)."
+  "version": "2.4.2",
+  "url": "https://raw.githubusercontent.com/hugxsy/voxstudio/main/release/VoxStudio-mac-2.4.2.zip",
+  "notes": "Mac : corrige le retour du micro dans le casque et les enceintes quand on baisse le volume d'une appli, et le son de l'appli qui disparaissait."
 }
