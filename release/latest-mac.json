@@ -1,5 +1,5 @@
 {
-  "version": "2.5.1",
-  "url": "https://raw.githubusercontent.com/hugxsy/voxstudio/main/release/VoxStudio-mac-2.5.1.zip",
-  "notes": "Retour micro dans tes AirPods : quand des écouteurs Bluetooth sont la sortie principale, tu t'entends dedans (réglable dans Réglages, M'écouter)."
+  "version": "2.5.2",
+  "url": "https://raw.githubusercontent.com/hugxsy/voxstudio/main/release/VoxStudio-mac-2.5.2.zip",
+  "notes": "Écoute AirPods : son plus stable (décalage d'horloge corrigé, écouteurs laissés tranquilles quand le retour est coupé, qualité « appel » évitée à la connexion), et le micro n'est plus coupé quand le retour change."
 }
