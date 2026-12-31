@@ -37,7 +37,7 @@ jobs:
           git config user.name "vox-ci"; git config user.email "vox-ci@users.noreply.github.com"
           git pull -q --rebase origin main
           cp build-mac/VoxStudio-mac.zip "$ZIP"
-          NOTES=$(sed -n 's/.*"notes": "\(.*\)".*/\1/p' release/latest.json)
+          NOTES=$(cat release/notes-mac.txt 2>/dev/null || echo "")
           printf '{\n  "version": "%s",\n  "url": "https://raw.githubusercontent.com/hugxsy/voxstudio/main/%s",\n  "notes": "%s"\n}\n' "$VERSION" "$ZIP" "$NOTES" > release/latest-mac.json
           cp ci/mac-build.log release/mac-build.log
           git add "$ZIP" release/latest-mac.json release/mac-build.log

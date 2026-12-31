@@ -1,0 +1,1 @@
+Mac : son des applis en vraie stéréo (corrige le son mono quand on règle le volume d'une appli).

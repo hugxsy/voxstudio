@@ -210,10 +210,11 @@ static OSStatus outputProc(AudioObjectID, const AudioTimeStamp*, const AudioBuff
         }
         R.gCur += (gTarget - R.gCur) * 0.002f;
         v *= R.gCur;
+        int k = 0;
         for (UInt32 bi = 0; bi < out->mNumberBuffers; ++bi) {
             AudioBuffer& ab = out->mBuffers[bi];
             float* d = static_cast<float*>(ab.mData);
-            for (UInt32 c = 0; c < ab.mNumberChannels; ++c) d[i * ab.mNumberChannels + c] = (bi == 0 && c < 2) ? v : 0.0f;
+            for (UInt32 c = 0; c < ab.mNumberChannels; ++c, ++k) d[i * ab.mNumberChannels + c] = k < 2 ? v : 0.0f;
         }
     }
     if (std::fabs(R.ratio - 1.0) >= 1e-6 && got) { R.last = R.tmp[got - 1]; R.frac = (frames * R.ratio + R.frac) - (double)got; if (R.frac < 0) R.frac = 0; }
@@ -406,35 +407,42 @@ struct AppMixer::Plat {
     bool tapsDenied = false;
 };
 
+// Liste les canaux d'un AudioBufferList, qu'ils soient entrelacés (un tampon, N canaux) ou séparés (N tampons)
+struct ChanRef { float* p; UInt32 stride; UInt32 frames; };
+static int listChannels(const AudioBufferList* abl, ChanRef* out, int maxCh) {
+    int n = 0;
+    if (!abl) return 0;
+    for (UInt32 b = 0; b < abl->mNumberBuffers && n < maxCh; ++b) {
+        const AudioBuffer& ab = abl->mBuffers[b];
+        if (!ab.mData || !ab.mNumberChannels) continue;
+        UInt32 frames = ab.mDataByteSize / (sizeof(float) * ab.mNumberChannels);
+        for (UInt32 c = 0; c < ab.mNumberChannels && n < maxCh; ++c)
+            out[n++] = ChanRef{static_cast<float*>(ab.mData) + c, ab.mNumberChannels, frames};
+    }
+    return n;
+}
+
 static OSStatus tapProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList* in, const AudioTimeStamp*,
                         AudioBufferList* out, const AudioTimeStamp*, void* user) {
     auto* T = static_cast<AppTap*>(user);
     if (!out) return noErr;
+    ChanRef src[8], dst[16];
+    int ns = listChannels(in, src, 8), nd = listChannels(out, dst, 16);
+    if (!nd) return noErr;
     float target = T->mute ? 0.0f : T->volume.load();
-    float pk = 0;
-    // entrée : le flux stéréo du tap ; sortie : les canaux de la sortie principale
-    const float* src = nullptr; UInt32 srcCh = 0, srcFrames = 0;
-    if (in) for (UInt32 b = 0; b < in->mNumberBuffers; ++b) {
-        if (in->mBuffers[b].mData && in->mBuffers[b].mNumberChannels) {
-            src = static_cast<const float*>(in->mBuffers[b].mData); srcCh = in->mBuffers[b].mNumberChannels;
-            srcFrames = in->mBuffers[b].mDataByteSize / (sizeof(float) * srcCh); break;
+    float pk = 0, g = T->gCur;
+    UInt32 frames = dst[0].frames;
+    for (UInt32 i = 0; i < frames; ++i) {
+        g += (target - g) * 0.003f;
+        for (int c = 0; c < nd; ++c) {
+            float v = 0.0f;
+            // gauche -> sortie 1, droite -> sortie 2 ; les autres sorties restent muettes
+            if (ns && c < 2) { const ChanRef& s = src[std::min(c, ns - 1)]; if (i < s.frames) v = s.p[i * s.stride] * g; }
+            if (i < dst[c].frames) dst[c].p[i * dst[c].stride] = v;
+            pk = std::max(pk, std::fabs(v));
         }
     }
-    for (UInt32 b = 0; b < out->mNumberBuffers; ++b) {
-        AudioBuffer& ab = out->mBuffers[b];
-        float* d = static_cast<float*>(ab.mData);
-        UInt32 ch = ab.mNumberChannels, frames = ch ? ab.mDataByteSize / (sizeof(float) * ch) : 0;
-        float g = T->gCur;
-        for (UInt32 i = 0; i < frames; ++i) {
-            g += (target - g) * 0.003f;
-            for (UInt32 c = 0; c < ch; ++c) {
-                float v = (src && i < srcFrames && b == 0) ? src[i * srcCh + std::min(c, srcCh - 1)] * g : 0.0f;
-                d[i * ch + c] = v;
-                pk = std::max(pk, std::fabs(v));
-            }
-        }
-        if (b == 0) T->gCur = g;
-    }
+    T->gCur = g;
     T->peak = std::max(pk, T->peak.load() * 0.9f);
     return noErr;
 }
@@ -452,7 +460,7 @@ static std::shared_ptr<AppTap> createTap(const std::vector<AudioObjectID>& procs
     if (@available(macOS 14.2, *)) {
         auto T = std::make_shared<AppTap>();
         T->procs = procs; T->volume = vol; T->mute = mute; T->gCur = mute ? 0 : vol;
-        T->outUID = defaultDeviceId(false);
+        T->outUID = defaultDeviceId(false);   // déjà ramené à la vraie sortie si la diffusion est active
         AudioDeviceID outDev = deviceForUID(T->outUID);
         if (outDev == kAudioObjectUnknown) { err = "sortie principale introuvable"; return nullptr; }
         NSMutableArray<NSNumber*>* list = [NSMutableArray array];
