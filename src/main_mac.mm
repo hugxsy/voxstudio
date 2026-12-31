@@ -78,6 +78,7 @@
 @property (nonatomic, strong) NSWindow* window;
 @property (nonatomic, strong) VoxViewController* controller;
 @property (nonatomic, strong) NSTimer* timer;
+@property (nonatomic, strong) id<NSObject> activity;
 @end
 
 @implementation VoxAppDelegate
@@ -92,6 +93,10 @@
 - (void)tick {
     App* a = self.controller.app;
     if (!a) return;
+    // fenêtre invisible : inutile de dessiner
+    BOOL shown = self.window.visible && (self.window.occlusionState & NSWindowOcclusionStateVisible);
+    MTKView* mv = (MTKView*)self.controller.view;
+    if (mv.paused == shown) mv.paused = !shown;
     appTick(a);
     if (appWantsRelaunch(a)) {
         appPrepareExit(a);
@@ -141,6 +146,10 @@
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+
+    // Audio en temps réel : macOS ne doit pas ralentir l'app en arrière-plan (App Nap)
+    self.activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
+                                                                 reason:@"Traitement audio en temps réel"];
 
     // Accès au micro : on le demande avant de démarrer la voix, sinon macOS fournit du silence
     VoxViewController* c = self.controller;

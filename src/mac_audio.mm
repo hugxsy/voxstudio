@@ -7,6 +7,8 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <ServiceManagement/ServiceManagement.h>
 #include "audio_api.h"
+#include "drift.h"
+#include <chrono>
 #include <map>
 #include <set>
 #include <cmath>
@@ -93,6 +95,11 @@ static void setBufferFrames(AudioDeviceID d, UInt32 frames) {
     AudioObjectSetPropertyData(d, &a, 0, nullptr, sizeof frames, &frames);
 }
 
+static UInt32 bufferFrames(AudioDeviceID d) {
+    UInt32 v = u32Prop(d, kAudioDevicePropertyBufferFrameSize);
+    return v ? v : 512;
+}
+
 static std::string gMirrorUID = "com.hugxsy.voxstudio.multisortie";
 static std::string gMirrorRealDefault;   // sortie principale « réelle » quand la diffusion est active
 
@@ -127,17 +134,43 @@ bool setDefaultOutput(const std::string& id) {
     return ok;
 }
 
+bool setDefaultInput(const std::string& id) {
+    AudioDeviceID d = deviceForUID(id);
+    if (d == kAudioObjectUnknown) return false;
+    auto a = addr(kAudioHardwarePropertyDefaultInputDevice);
+    return AudioObjectSetPropertyData(kAudioObjectSystemObject, &a, 0, nullptr, sizeof d, &d) == noErr;
+}
+
+double deviceSampleRate(const std::string& id) {
+    AudioDeviceID d = deviceForUID(id);
+    return d == kAudioObjectUnknown ? 0 : sampleRate(d);
+}
+
+// macOS nous prévient des changements : inutile d'interroger les périphériques en boucle
+int audioChanges() {
+    static std::atomic<int> count{0};
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (AudioObjectPropertySelector sel : {kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice,
+                                                kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyProcessObjectList}) {
+            auto a = addr(sel);
+            AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &a, dispatch_get_main_queue(),
+                                                ^(UInt32, const AudioObjectPropertyAddress*) { count.fetch_add(1); });
+        }
+    });
+    return count.load();
+}
+
 // ============================================================ Moteur voix
-// Rééchantillonneur linéaire : la voix est traitée à 48 kHz, les sorties peuvent tourner à un autre taux
 struct RenderSide {
     AudioDeviceID dev = kAudioObjectUnknown;
     AudioDeviceIOProcID proc = nullptr;
-    Ring* ring = nullptr;
     bool isMonitor = false;
-    double ratio = 1.0;        // 48000 / taux du périphérique
-    double frac = 0.0;
-    float last = 0.0f, gCur = 0.0f;
+    Float64 rate = 48000;      // taux de la sortie au moment de l'ouverture
+    float gCur = 0.0f;
+    DriftReader reader;        // absorbe l'écart d'horloge entre le micro et la sortie
     std::vector<float> tmp;
+    std::atomic<unsigned> calls{0};
 };
 
 struct VoiceEngine::Plat {
@@ -148,6 +181,10 @@ struct VoiceEngine::Plat {
     double inFrac = 0.0; float inLast = 0;
     std::vector<float> mono, res;
     RenderSide out, mon;
+    std::string monId;                 // retour actuellement ouvert
+    std::string monWant;               // retour demandé
+    double monRetryAt = 0;
+    unsigned monSeen = 0; double monSeenAt = 0;
 };
 
 static OSStatus inputProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList* in, const AudioTimeStamp*,
@@ -200,58 +237,84 @@ static OSStatus outputProc(AudioObjectID, const AudioTimeStamp*, const AudioBuff
     const AudioBuffer& b0 = out->mBuffers[0];
     UInt32 frames = b0.mNumberChannels ? b0.mDataByteSize / (sizeof(float) * b0.mNumberChannels) : 0;
     if (!frames) return noErr;
-    // gestion du retard : on garde une petite marge dans la file
-    size_t target = R.isMonitor ? 192 : 480, maxFill = target + (R.isMonitor ? 480 : 1920);
-    if (R.ring->size() > maxFill) R.ring->skip(R.ring->size() - target);
-    size_t need = (size_t)std::ceil(frames * R.ratio) + 2;
-    if (R.tmp.size() < need) R.tmp.resize(need);
-    size_t got = R.ring->pop(R.tmp.data(), std::fabs(R.ratio - 1.0) < 1e-6 ? frames : (size_t)(frames * R.ratio + R.frac));
+    R.calls.fetch_add(1, std::memory_order_relaxed);
+    frames = std::min<UInt32>(frames, (UInt32)R.tmp.size());   // jamais d'allocation dans le fil audio
+    R.reader.render(R.tmp.data(), frames);
     float gTarget = R.isMonitor ? (ve->monitorOn ? ve->monitorVolume.load() : 0.0f) : 1.0f;
     if (!R.isMonitor) R.gCur = 1.0f;
     for (UInt32 i = 0; i < frames; ++i) {
-        float v;
-        if (std::fabs(R.ratio - 1.0) < 1e-6) v = i < got ? R.tmp[i] : 0.0f;
-        else {
-            double pos = i * R.ratio + R.frac; size_t k = (size_t)pos; float f = (float)(pos - k);
-            float a = k == 0 ? R.last : (k - 1 < got ? R.tmp[k - 1] : 0.0f), b = k < got ? R.tmp[k] : a;
-            v = a + (b - a) * f;
-        }
         R.gCur += (gTarget - R.gCur) * 0.002f;
-        v *= R.gCur;
+        float v = R.tmp[i] * R.gCur;
         int k = 0;
         for (UInt32 bi = 0; bi < out->mNumberBuffers; ++bi) {
             AudioBuffer& ab = out->mBuffers[bi];
             float* d = static_cast<float*>(ab.mData);
+            if (!d) { k += (int)ab.mNumberChannels; continue; }
             for (UInt32 c = 0; c < ab.mNumberChannels; ++c, ++k) d[i * ab.mNumberChannels + c] = k < 2 ? v : 0.0f;
         }
     }
-    if (std::fabs(R.ratio - 1.0) >= 1e-6 && got) { R.last = R.tmp[got - 1]; R.frac = (frames * R.ratio + R.frac) - (double)got; if (R.frac < 0) R.frac = 0; }
-    if (!R.isMonitor) ve->latencyMs_ = (float)R.ring->size() / 48.0f + 12.0f;
+    if (R.isMonitor) ve->monDropouts_ = R.reader.dropouts();
+    else ve->latencyMs_ = (float)ve->ringOut_.size() / 48.0f + 12.0f;
     return noErr;
 }
 
 VoiceEngine::VoiceEngine() : plat_(new Plat) {}
 VoiceEngine::~VoiceEngine() { stop(); }
 
-static bool startRender(VoiceEngine* ve, RenderSide& R, RenderCtx& ctx, const std::string& uid, Ring* ring, bool isMonitor, std::string& err) {
-    R = RenderSide();
-    R.dev = deviceForUID(uid);
-    if (R.dev == kAudioObjectUnknown) { err = "périphérique introuvable"; return false; }
-    trySetSampleRate(R.dev, 48000);
-    Float64 sr = sampleRate(R.dev); if (sr < 8000) sr = 48000;
-    R.ratio = 48000.0 / sr; R.ring = ring; R.isMonitor = isMonitor;
-    setBufferFrames(R.dev, isMonitor ? 128 : 256);
-    ctx.ve = ve; ctx.side = &R;
-    if (AudioDeviceCreateIOProcID(R.dev, outputProc, &ctx, &R.proc) != noErr) { err = "ouverture impossible"; return false; }
-    if (AudioDeviceStart(R.dev, R.proc) != noErr) { AudioDeviceDestroyIOProcID(R.dev, R.proc); R.proc = nullptr; err = "démarrage impossible"; return false; }
-    return true;
+static double steadyNow() {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 
 static void stopRender(RenderSide& R) {
     if (R.proc) { AudioDeviceStop(R.dev, R.proc); AudioDeviceDestroyIOProcID(R.dev, R.proc); R.proc = nullptr; }
 }
 
-bool VoiceEngine::platformStart(const std::string& inputId, Channel ch, const std::string& cableId, const std::string& monitorId) {
+static bool startRender(VoiceEngine* ve, RenderSide& R, RenderCtx& ctx, const std::string& uid, Ring* ring, bool isMonitor, bool bluetooth,
+                        UInt32 inFrames, std::string& err) {
+    stopRender(R);
+    R.dev = deviceForUID(uid);
+    if (R.dev == kAudioObjectUnknown) { err = "périphérique introuvable"; return false; }
+    // Écouteurs Bluetooth : ne jamais toucher à leur fréquence, ça relancerait la liaison pour toutes les applis
+    if (!bluetooth) trySetSampleRate(R.dev, 48000);
+    Float64 sr = sampleRate(R.dev); if (sr < 8000) sr = 48000;
+    R.rate = sr; R.isMonitor = isMonitor; R.gCur = 0;
+    setBufferFrames(R.dev, bluetooth ? 512 : isMonitor ? 128 : 256);
+    // réserve : large en Bluetooth (réveils irréguliers), minimale sur la carte son pour garder un retour immédiat
+    size_t reserve = inFrames + (bluetooth ? 832 : isMonitor ? 32 : 256);
+    R.reader.prepare(ring, 48000.0 / sr, reserve, sr);
+    R.tmp.assign(16384, 0.0f);
+    R.calls = 0;
+    ctx.ve = ve; ctx.side = &R;
+    if (AudioDeviceCreateIOProcID(R.dev, outputProc, &ctx, &R.proc) != noErr) { R.proc = nullptr; err = "ouverture impossible"; return false; }
+    if (AudioDeviceStart(R.dev, R.proc) != noErr) { AudioDeviceDestroyIOProcID(R.dev, R.proc); R.proc = nullptr; err = "démarrage impossible"; return false; }
+    return true;
+}
+
+bool VoiceEngine::updateMonitor(const std::string& id, bool bluetooth) {
+    auto& P = *plat_;
+    if (!P.inProc) return true;   // moteur arrêté : rien à faire
+    double now = steadyNow();
+    if (id != P.monWant) { P.monWant = id; P.monRetryAt = 0; }
+    if (P.mon.proc && P.monId == id) {
+        unsigned c = P.mon.calls.load();
+        if (c != P.monSeen) { P.monSeen = c; P.monSeenAt = now; }
+        bool stalled = now - P.monSeenAt > 4.0;                              // la liaison s'est figée
+        bool rateChanged = std::fabs(sampleRate(P.mon.dev) - P.mon.rate) > 1; // ex. passage en mode « appel »
+        if (!stalled && !rateChanged) return true;
+    }
+    if (P.mon.proc) { stopRender(P.mon); P.monId.clear(); }
+    if (id.empty()) { setMonitorStatus(""); return true; }
+    if (now < P.monRetryAt) return true;
+    P.monRetryAt = now + 3.0;
+    std::string err;
+    if (startRender(this, P.mon, gMonCtx, id, &ringMon_, true, bluetooth, bufferFrames(P.inDev), err)) {
+        P.monId = id; P.monSeen = 0; P.monSeenAt = now; setMonitorStatus("");
+    } else setMonitorStatus(err);
+    return true;
+}
+
+bool VoiceEngine::platformStart(const std::string& inputId, Channel ch, const std::string& cableId, const std::string&) {
     auto& P = *plat_;
     P.inDev = deviceForUID(inputId);
     if (P.inDev == kAudioObjectUnknown) { setStatus("Micro : périphérique introuvable", true); return false; }
@@ -259,11 +322,11 @@ bool VoiceEngine::platformStart(const std::string& inputId, Channel ch, const st
     Float64 sr = sampleRate(P.inDev); if (sr < 8000) sr = 48000;
     P.inRatio = 48000.0 / sr; P.inFrac = 0; P.inLast = 0;
     P.inChannel = (int)ch;
-    P.mono.assign(4096, 0.0f); P.res.reserve(8192);
+    P.mono.assign(16384, 0.0f); P.res.reserve(65536);
     setBufferFrames(P.inDev, 128);
     std::string err;
-    if (!startRender(this, P.out, gOutCtx, cableId, &ringOut_, false, err)) { setStatus("Micro virtuel : " + err, true); return false; }
-    if (!monitorId.empty() && !startRender(this, P.mon, gMonCtx, monitorId, &ringMon_, true, err)) setMonitorStatus(err);
+    if (!startRender(this, P.out, gOutCtx, cableId, &ringOut_, false, false, bufferFrames(P.inDev), err)) { setStatus("Micro virtuel : " + err, true); return false; }
+    // le retour est ouvert ensuite par updateMonitor, et seulement s'il est activé
     if (AudioDeviceCreateIOProcID(P.inDev, inputProc, this, &P.inProc) != noErr || AudioDeviceStart(P.inDev, P.inProc) != noErr) {
         setStatus("Micro : ouverture impossible (accès au micro refusé ?)", true);
         return false;
@@ -277,6 +340,7 @@ void VoiceEngine::platformStop() {
     if (P.inProc) { AudioDeviceStop(P.inDev, P.inProc); AudioDeviceDestroyIOProcID(P.inDev, P.inProc); P.inProc = nullptr; }
     stopRender(P.out);
     stopRender(P.mon);
+    P.monId.clear(); P.monWant.clear(); P.monRetryAt = 0;
 }
 
 // ============================================================ Sorties
@@ -348,14 +412,18 @@ void MirrorEngine::start(const std::string& sourceIdIn, const std::vector<std::s
     std::vector<std::string> ids;
     for (auto& t : targets) if (!t.empty() && t != sourceId && t != gMirrorUID) ids.push_back(t);
     if (sourceId.empty() || ids.empty()) { setStatus(""); return; }
+    // L'horloge de référence est un appareil filaire quand il y en a un : celle du Bluetooth est trop irrégulière
+    std::string master = sourceId;
+    if (deviceTransport(sourceId, "") == Transport::Bluetooth)
+        for (auto& t : ids) if (deviceTransport(t, "") != Transport::Bluetooth) { master = t; break; }
+    ids.insert(ids.begin(), sourceId);
     NSMutableArray* subs = [NSMutableArray array];
-    [subs addObject:@{@kAudioSubDeviceUIDKey: [NSString stringWithUTF8String:sourceId.c_str()]}];
     for (auto& t : ids)
-        [subs addObject:@{@kAudioSubDeviceUIDKey: [NSString stringWithUTF8String:t.c_str()], @kAudioSubDeviceDriftCompensationKey: @YES}];
+        [subs addObject:@{@kAudioSubDeviceUIDKey: [NSString stringWithUTF8String:t.c_str()], @kAudioSubDeviceDriftCompensationKey: t == master ? @NO : @YES}];
     NSDictionary* desc = @{
         @kAudioAggregateDeviceNameKey: @"Vox Studio (diffusion)",
         @kAudioAggregateDeviceUIDKey: [NSString stringWithUTF8String:gMirrorUID.c_str()],
-        @kAudioAggregateDeviceMainSubDeviceKey: [NSString stringWithUTF8String:sourceId.c_str()],
+        @kAudioAggregateDeviceMainSubDeviceKey: [NSString stringWithUTF8String:master.c_str()],
         @kAudioAggregateDeviceIsStackedKey: @YES,      // multi-sortie : le même son sur chaque périphérique
         @kAudioAggregateDeviceIsPrivateKey: @NO,
         @kAudioAggregateDeviceSubDeviceListKey: subs,
@@ -394,6 +462,7 @@ void MirrorEngine::stop() {
 // puis rejoué vers la sortie principale avec le volume choisi.
 struct AppTap {
     std::vector<AudioObjectID> procs;
+    CATapDescription* desc = nil;
     AudioObjectID tap = kAudioObjectUnknown;
     AudioDeviceID agg = kAudioObjectUnknown;
     AudioDeviceIOProcID proc = nullptr;
@@ -409,6 +478,7 @@ struct MacApp {
     std::vector<AudioObjectID> procs;
     std::shared_ptr<AppTap> tap;
     float volume = 1.0f; bool mute = false;
+    int tapTries = 0; std::string tapTriesOut;   // relances si la nouvelle sortie n'est pas encore prête
 };
 
 struct AppMixer::Plat {
@@ -486,7 +556,7 @@ static std::shared_ptr<AppTap> createTap(const std::vector<AudioObjectID>& procs
         AudioObjectID tap = kAudioObjectUnknown;
         OSStatus st = AudioHardwareCreateProcessTap(desc, &tap);
         if (st != noErr) { err = "capture audio refusée"; return nullptr; }
-        T->tap = tap;
+        T->tap = tap; T->desc = desc;
         NSString* tapUID = desc.UUID.UUIDString;
         NSString* outUID = [NSString stringWithUTF8String:T->outUID.c_str()];
         NSDictionary* aggDesc = @{
@@ -502,6 +572,7 @@ static std::shared_ptr<AppTap> createTap(const std::vector<AudioObjectID>& procs
         AudioDeviceID agg = kAudioObjectUnknown;
         if (AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)aggDesc, &agg) != noErr) { destroyTap(*T); err = "agrégat impossible"; return nullptr; }
         T->agg = agg;
+        if (transportOf(outDev, "") == Transport::Bluetooth) setBufferFrames(agg, 1024);   // marge contre les coupures
         if (AudioDeviceCreateIOProcID(agg, tapProc, T.get(), &T->proc) != noErr || AudioDeviceStart(agg, T->proc) != noErr) {
             destroyTap(*T); err = "lecture impossible"; return nullptr;
         }
@@ -509,6 +580,22 @@ static std::shared_ptr<AppTap> createTap(const std::vector<AudioObjectID>& procs
     }
     err = "nécessite macOS 14.2 ou plus récent";
     return nullptr;
+}
+
+// L'appli a ouvert ou fermé un processus (onglet, etc.) : on met à jour la capture sans interrompre le son
+static bool updateTapProcs(AppTap& T, const std::vector<AudioObjectID>& procs) {
+    if (@available(macOS 14.2, *)) {
+        if (!T.desc || T.tap == kAudioObjectUnknown) return false;
+        NSMutableArray<NSNumber*>* list = [NSMutableArray array];
+        for (AudioObjectID p : procs) [list addObject:@(p)];
+        T.desc.processes = list;
+        auto a = addr(kAudioTapPropertyDescription);
+        void* d = (__bridge void*)T.desc;
+        if (AudioObjectSetPropertyData(T.tap, &a, 0, nullptr, sizeof d, &d) != noErr) return false;
+        T.procs = procs;
+        return true;
+    }
+    return false;
 }
 
 static std::vector<AudioObjectID> processObjects() {
@@ -593,13 +680,15 @@ void AppMixer::refresh() {
         if (!P.seen.count(key) && !tapped) continue;   // n'afficher que les applis qui ont joué du son
         auto& m = P.apps[key];
         if (!m) { m = std::make_shared<MacApp>(); m->key = key; }
-        // recrée le tap si la liste des processus ou la sortie principale a changé
-        if (m->tap && (m->tap->procs != kv.second || m->tap->outUID != outUID)) {
-            destroyTap(*m->tap); m->tap.reset();
-            std::string err; m->procs = kv.second;
-            if (m->volume < 0.999f || m->mute) m->tap = createTap(m->procs, m->volume, m->mute, err);
-        }
+        std::sort(kv.second.begin(), kv.second.end());   // l'ordre fourni par macOS varie : ce n'est pas un changement
+        bool sameOut = m->tap && m->tap->outUID == outUID;
+        if (m->tap && !(sameOut && (m->tap->procs == kv.second || updateTapProcs(*m->tap, kv.second)))) { destroyTap(*m->tap); m->tap.reset(); }
         m->procs = kv.second;
+        if (m->tapTriesOut != outUID) { m->tapTriesOut = outUID; m->tapTries = 0; }
+        if (!m->tap && (m->volume < 0.999f || m->mute) && m->tapTries < 12) {
+            std::string err; m->tap = createTap(m->procs, m->volume, m->mute, err);
+            if (m->tap) m->tapTries = 0; else ++m->tapTries;
+        }
         AppGroup g; g.key = key; g.label = labels[key]; g.volume = m->volume; g.mute = m->mute; g.h = m;
         next.push_back(g);
     }

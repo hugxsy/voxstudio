@@ -5,7 +5,7 @@
 #include <mutex>
 #include <thread>
 
-#define VOX_VERSION "2.5.1"
+#define VOX_VERSION "2.5.2"
 // Manifestes publiés dans le dépôt GitHub : release/latest.json (Windows), release/latest-mac.json (macOS)
 #ifdef __APPLE__
 #define VOX_MANIFEST_URL "https://raw.githubusercontent.com/hugxsy/voxstudio/main/release/latest-mac.json"

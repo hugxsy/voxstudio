@@ -340,6 +340,11 @@ static bool nameHas(const std::string& n, const char* s) {
     return a.find(b) != std::string::npos;
 }
 
+static double nowSec() {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
 struct App {
     VoiceEngine engine;
     MirrorEngine mirror;
@@ -357,7 +362,13 @@ struct App {
     std::string lastDefault;
 
     std::string effInput, effCable, effMonitor;
-    bool monitorOnBt = false;   // périphériques réellement utilisés (préférés s'ils sont là, sinon repli)
+    bool monitorOnBt = false;
+    double btSince = 0, monLastWanted = -1e9, lastDraw = -1e9;
+    int seenChanges = 0;
+    std::string mirrorKey;                 // diffusion en place, pour ne la refaire que si elle change
+    std::string lastGoodInput;             // dernier micro par défaut qui n'était pas Bluetooth
+    double guardUntil = 0;
+    bool btCallMode = false;               // écouteurs en qualité « appel »
     std::set<std::string> lastOutSet;
     bool firstSwitch = true;
     bool launchAtLogin = false;
@@ -412,6 +423,7 @@ struct App {
         if (now == lastOutSet && !firstSwitch) return;
         std::set<std::string> added;
         for (auto& id : now) if (!lastOutSet.count(id)) added.insert(id);
+        for (auto& d : devs) if (d.transport == Transport::Bluetooth && added.count(d.id)) guardUntil = nowSec() + 10;
         lastOutSet = now; firstSwitch = false;
         if (!st.autoSwitch || st.priority.empty()) return;
         const OutputDevice* target = nullptr;
@@ -428,12 +440,38 @@ struct App {
     }
     void stopEngine() { engine.stop(); wantRunning = false; }
     void restartIfRunning() { if (wantRunning) startEngine(); }
+    std::vector<std::string> mirrorTargets(const std::string& def) const {
+        std::vector<std::string> t;
+        for (auto& m : st.mirrors) if (m != def && has(renders, m)) t.push_back(m);   // seulement les appareils présents
+        return t;
+    }
+    std::string mirrorKeyFor(const std::string& def) const { std::string k = def; for (auto& m : mirrorTargets(def)) k += "|" + m; return k; }
     void applyMirror() {
         std::string def = defaultDeviceId(false);
-        lastDefault = def;
-        std::vector<std::string> t;
-        for (auto& m : st.mirrors) if (m != def) t.push_back(m);
+        lastDefault = def; mirrorKey = mirrorKeyFor(def);
+        auto t = mirrorTargets(def);
         if (t.empty()) mirror.stop(); else mirror.start(def, t);
+    }
+    // Réglage du retour modifié : on évite de couper le micro si la plateforme sait changer le retour à chaud
+    void monitorSettingChanged() { autoPick(); if (wantRunning && audioChanges() < 0) startEngine(); }
+    // Le retour n'est ouvert que s'il sert : sinon on laisse les écouteurs tranquilles
+    void syncMonitor(double now) {
+        if (!wantRunning || audioChanges() < 0) return;
+        if (!monitorOnBt) btSince = 0; else if (btSince == 0) btSince = now;
+        bool want = st.monitorOn && !effMonitor.empty();
+        if (want && monitorOnBt && now - btSince < 1.5) { engine.updateMonitor("", false); return; }   // laisse la liaison s'établir
+        if (want) { monLastWanted = now; engine.updateMonitor(effMonitor, deviceTransport(effMonitor, "") == Transport::Bluetooth); }
+        else if (now - monLastWanted > 0.6) engine.updateMonitor("", false);   // le temps du fondu
+    }
+    // À la connexion, macOS prend souvent le micro des écouteurs : le son passe alors en qualité « appel »
+    void guardDefaultInput(double now) {
+        if (audioChanges() < 0) return;
+        std::string def = defaultDeviceId(true);
+        if (def.empty()) return;
+        if (deviceTransport(def, "") != Transport::Bluetooth) { lastGoodInput = def; return; }
+        if (!st.guardInput || now > guardUntil) return;   // choix manuel ensuite : on le respecte
+        std::string back = has(inputs, lastGoodInput) ? lastGoodInput : effInput;
+        if (!back.empty() && back != def) setDefaultInput(back);
     }
 };
 
@@ -1061,6 +1099,14 @@ static void drawOutputs(App& a) {
             if (Pill("Retirer", false, ImVec2(S(70), S(30)), &col::red)) remove = i;
             ImGui::PopID();
         }
+#ifdef __APPLE__
+        ImGui::Dummy(ImVec2(0, S(6)));
+        bool gi = a.st.guardInput;
+        if (Switch("##guardin", &gi)) { a.st.guardInput = gi; a.dirty = true; }
+        ImGui::SameLine(0, S(10)); ImGui::SetCursorPosY(ImGui::GetCursorPosY() + S(4));
+        textCol(fBody, col::text, "Garder mon micro actuel quand des écouteurs Bluetooth se connectent");
+        if (a.btCallMode) textCol(fSmall, col::red, "Une appli utilise le micro de tes écouteurs : macOS baisse leur qualité. Choisis un autre micro dans cette appli.");
+#endif
         if (moveFrom >= 0) { std::swap(a.st.priority[moveFrom], a.st.priority[moveTo]); a.dirty = true; a.firstSwitch = true; }
         if (remove >= 0) { a.st.priority.erase(a.st.priority.begin() + remove); a.dirty = true; }
         ImGui::Dummy(ImVec2(0, S(4)));
@@ -1165,10 +1211,10 @@ static void drawSettings(App& a) {
     ImGui::SetCursorPos(after);
     ImGui::Dummy(ImVec2(0, S(6)));
     ImGui::BeginDisabled(!a.st.monitorOn);
-    if (deviceCombo("##mondev", a.renders, a.st.monitorId, "(choisir un casque)")) { a.dirty = true; a.restartIfRunning(); }
+    if (deviceCombo("##mondev", a.renders, a.st.monitorId, "(choisir un casque)")) { a.dirty = true; a.monitorSettingChanged(); }
     {
         bool mf = a.st.monitorFollow;
-        if (Switch("##monfollow", &mf)) { a.st.monitorFollow = mf; a.dirty = true; a.restartIfRunning(); }
+        if (Switch("##monfollow", &mf)) { a.st.monitorFollow = mf; a.dirty = true; a.monitorSettingChanged(); }
         ImGui::SameLine(0, S(10)); ImGui::SetCursorPosY(ImGui::GetCursorPosY() + S(4));
         textCol(fBody, col::text, "Retour dans les écouteurs Bluetooth quand ils sont branchés");
         if (a.monitorOnBt) textCol(fSmall, col::text2, "Retour actuellement dans tes écouteurs Bluetooth (décalage du Bluetooth, environ 150 à 250 ms)");
@@ -1176,6 +1222,10 @@ static void drawSettings(App& a) {
     float mv = a.st.monitorVol * 100;
     if (Slim("Volume du retour", &mv, 0, 100, "%.0f %%", 80)) { a.st.monitorVol = mv / 100; a.engine.monitorVolume = a.st.monitorVol; a.dirty = true; }
     ImGui::EndDisabled();
+    if (unsigned dr = a.engine.monitorDropouts()) {
+        char t[80]; snprintf(t, sizeof t, "Coupures du retour depuis son ouverture : %u", dr);
+        textCol(fSmall, col::text3, t);
+    }
     std::string ms = a.engine.monitorStatus();
     if (!ms.empty() && a.st.monitorOn) {
         textCol(fSmall, col::red, ("Indisponible : " + ms).c_str());
@@ -1261,29 +1311,36 @@ App* appCreate() {
     return a;
 }
 
-static double nowSec() {
-    using namespace std::chrono;
-    return duration<double>(steady_clock::now().time_since_epoch()).count();
-}
-
 void appTick(App* a) {
     App& app = *a;
     double now = nowSec();
     if (app.lastUpdateCheck < -1e8) app.lastUpdateCheck = now - 6 * 3600.0 - 1;
-    bool busy = ImGui::GetCurrentContext() && ImGui::IsAnyItemActive();
-    if (now - app.lastRefresh > 1.0 && !busy) {
-        app.mixer.refresh(); app.outputs.refresh(); app.lastRefresh = now;
-        app.autoSwitchOutput();
-        std::string def = defaultDeviceId(false);
-        if (def != app.lastDefault) { app.applyMirror(); app.lastDevRefresh = -1e9; }   // la sortie principale a changé : le retour suit tout de suite
-    }
-    if (now - app.lastDevRefresh > 2.0 && !busy) {
+    bool visible = now - app.lastDraw < 0.5;
+    bool busy = visible && ImGui::GetCurrentContext() && ImGui::IsAnyItemActive();
+    int changes = audioChanges();
+    // Le système signale les changements : réaction immédiate, et presque aucune interrogation fenêtre fermée
+    if (changes >= 0 && changes != app.seenChanges && !busy) { app.seenChanges = changes; app.lastRefresh = app.lastDevRefresh = -1e9; }
+    double slow = (visible || changes < 0) ? 1.0 : 5.0;
+    if (now - app.lastDevRefresh > 2.0 * slow && !busy) {
         app.refreshDevices(); app.lastDevRefresh = now;
         std::string in = app.effInput, cab = app.effCable, mon = app.effMonitor;
         app.autoPick();
         // la carte son revient (ou disparaît) : on relance la voix sur le bon périphérique
-        if (app.wantRunning && (in != app.effInput || cab != app.effCable || mon != app.effMonitor)) app.startEngine();
+        bool restart = in != app.effInput || cab != app.effCable || (changes < 0 && mon != app.effMonitor);
+        if (app.wantRunning && restart) app.startEngine();
+        std::string def = defaultDeviceId(false);
+        app.btCallMode = false;
+        if (deviceTransport(def, "") == Transport::Bluetooth) { double r = deviceSampleRate(def); app.btCallMode = r > 0 && r < 32000; }
     }
+    if (now - app.lastRefresh > slow && !busy) {
+        app.mixer.refresh(); app.outputs.refresh(); app.lastRefresh = now;
+        app.autoSwitchOutput();
+        std::string def = defaultDeviceId(false);
+        if (def != app.lastDefault) app.lastDevRefresh = -1e9;   // la sortie principale a changé : le retour suit tout de suite
+        if (def != app.lastDefault || app.mirrorKeyFor(def) != app.mirrorKey) app.applyMirror();
+        app.guardDefaultInput(now);
+    }
+    app.syncMonitor(now);
     if (app.wantRunning && app.engine.failed() && now - app.lastRetry > 3.0) { app.lastRetry = now; app.refreshDevices(); app.autoPick(); app.startEngine(); }
     if (app.dirty && now - app.lastSave > 1.0) { saveSettings(app.st, app.engine.params); app.dirty = false; app.lastSave = now; }
     if (now - app.lastUpdateCheck > 6 * 3600.0) { app.lastUpdateCheck = now; app.updater.checkAsync(); }
@@ -1291,6 +1348,7 @@ void appTick(App* a) {
 
 void appDraw(App* a) {
     App& app = *a;
+    app.lastDraw = nowSec();
     {   // spectre de la voix (seulement quand l'interface est affichée)
         static std::vector<float> ana(16384);
         size_t n = app.engine.readAnalysis(ana.data(), ana.size());

@@ -17,6 +17,9 @@ struct DeviceInfo {
 std::vector<DeviceInfo> listDevices(bool capture);
 std::string defaultDeviceId(bool capture);
 bool setDefaultOutput(const std::string& id);
+bool setDefaultInput(const std::string& id);          // macOS uniquement (false ailleurs)
+double deviceSampleRate(const std::string& id);       // 0 si inconnu
+int audioChanges();                                   // compteur de changements signalés par le système, -1 si non disponible
 bool isVirtualDeviceName(const std::string& name);   // VB-Cable, BlackHole, Voicemeeter…
 enum class Transport { Other = 0, BuiltIn, Bluetooth, USB, Virtual };
 Transport deviceTransport(const std::string& id, const std::string& name);
@@ -39,6 +42,10 @@ public:
     ~VoiceEngine();
     bool start(const std::string& inputId, Channel ch, const std::string& cableId, const std::string& monitorId);
     void stop();
+    // Change ou coupe (id vide) le retour sans toucher au micro ni au micro virtuel, et le répare si besoin.
+    // Renvoie false si la plateforme ne sait pas le faire à chaud.
+    bool updateMonitor(const std::string& id, bool bluetooth);
+    unsigned monitorDropouts() const { return monDropouts_.load(); }
     bool running() const { return running_.load(); }
     bool failed() const { return failed_.load(); }
     std::string status() { std::lock_guard<std::mutex> l(statusMx_); return status_; }
@@ -53,6 +60,7 @@ public:
     Ring ringOut_{48000}, ringMon_{48000}, ringAna_{16384};
     std::atomic<bool> stopFlag_{false};
     std::atomic<float> latencyMs_{0};
+    std::atomic<unsigned> monDropouts_{0};
     struct Plat;
     std::unique_ptr<Plat> plat_;
 

@@ -550,3 +550,9 @@ bool setLaunchAtLogin(bool on) {
 bool launchAtLoginEnabled() {
     return RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"VoxStudio", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
 }
+
+// Fonctions propres à macOS : sans effet ici
+bool setDefaultInput(const std::string&) { return false; }
+double deviceSampleRate(const std::string&) { return 0; }
+int audioChanges() { return -1; }
+bool VoiceEngine::updateMonitor(const std::string&, bool) { return false; }
