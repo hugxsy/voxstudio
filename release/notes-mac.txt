@@ -1,1 +1,1 @@
-Bascule automatique de la sortie (AirPods quand ils se connectent, M2 quand tu es sur ton setup), Vox Studio continue de tourner fenêtre fermée, option de lancement à l'ouverture de session.
+Retour micro dans tes AirPods : quand des écouteurs Bluetooth sont la sortie principale, tu t'entends dedans (réglable dans Réglages, M'écouter).

@@ -24,6 +24,7 @@ struct Settings {
     bool autoStart = true;
     bool showVirtual = false;
     std::vector<std::string> mirrors;   // sorties en diffusion supplémentaire
+    bool monitorFollow = true;            // retour dans les écouteurs Bluetooth quand ils sont la sortie principale
     bool autoSwitch = true;               // bascule automatique de la sortie principale
     std::vector<std::string> priority;    // ordre de préférence : identifiants ou @bluetooth / @motu / @builtin
 };
@@ -64,7 +65,7 @@ inline void saveSettings(const Settings& s, const dsp::VoiceParams& p) {
     { std::string mj; for (auto& m : s.mirrors) { if (!mj.empty()) mj += "|"; mj += m; }
       fprintf(f, "mirrors=%s\n", mj.c_str()); }
     { std::string pj; for (auto& m : s.priority) { if (!pj.empty()) pj += "|"; pj += m; }
-      fprintf(f, "priority=%s\nautoSwitch=%d\n", pj.c_str(), (int)s.autoSwitch); }
+      fprintf(f, "priority=%s\nautoSwitch=%d\nmonitorFollow=%d\n", pj.c_str(), (int)s.autoSwitch, (int)s.monitorFollow); }
 #define X(n) fprintf(f, "p." #n "=%g\n", (double)p.n.load());
     VOX_PARAMS(X)
 #undef X
@@ -98,6 +99,7 @@ inline bool loadSettings(Settings& s, dsp::VoiceParams& p) {
     s.autoStart = num("autoStart", s.autoStart) != 0;
     s.showVirtual = num("showVirtual", s.showVirtual) != 0;
     s.autoSwitch = num("autoSwitch", s.autoSwitch) != 0;
+    s.monitorFollow = num("monitorFollow", s.monitorFollow) != 0;
     s.priority.clear();
     if (kv.count("priority")) {
         std::string m = kv["priority"]; size_t a = 0;

@@ -356,7 +356,8 @@ struct App {
     bool dirty = false, wantRunning = false;
     std::string lastDefault;
 
-    std::string effInput, effCable, effMonitor;   // périphériques réellement utilisés (préférés s'ils sont là, sinon repli)
+    std::string effInput, effCable, effMonitor;
+    bool monitorOnBt = false;   // périphériques réellement utilisés (préférés s'ils sont là, sinon repli)
     std::set<std::string> lastOutSet;
     bool firstSwitch = true;
     bool launchAtLogin = false;
@@ -384,6 +385,12 @@ struct App {
         }
         effCable = has(renders, st.cableId) ? st.cableId : "";
         effMonitor = has(renders, st.monitorId) ? st.monitorId : "";
+        monitorOnBt = false;
+        if (st.monitorFollow) {   // écouteurs Bluetooth en sortie principale : le retour part dedans
+            std::string def = defaultDeviceId(false);
+            for (auto& d : renders)
+                if (d.id == def && !isVirtualDeviceName(d.name) && deviceTransport(d.id, d.name) == Transport::Bluetooth) { effMonitor = d.id; monitorOnBt = true; }
+        }
     }
     void startEngine() {
         autoPick();
@@ -1159,6 +1166,13 @@ static void drawSettings(App& a) {
     ImGui::Dummy(ImVec2(0, S(6)));
     ImGui::BeginDisabled(!a.st.monitorOn);
     if (deviceCombo("##mondev", a.renders, a.st.monitorId, "(choisir un casque)")) { a.dirty = true; a.restartIfRunning(); }
+    {
+        bool mf = a.st.monitorFollow;
+        if (Switch("##monfollow", &mf)) { a.st.monitorFollow = mf; a.dirty = true; a.restartIfRunning(); }
+        ImGui::SameLine(0, S(10)); ImGui::SetCursorPosY(ImGui::GetCursorPosY() + S(4));
+        textCol(fBody, col::text, "Retour dans les écouteurs Bluetooth quand ils sont branchés");
+        if (a.monitorOnBt) textCol(fSmall, col::text2, "Retour actuellement dans tes écouteurs Bluetooth (décalage du Bluetooth, environ 150 à 250 ms)");
+    }
     float mv = a.st.monitorVol * 100;
     if (Slim("Volume du retour", &mv, 0, 100, "%.0f %%", 80)) { a.st.monitorVol = mv / 100; a.engine.monitorVolume = a.st.monitorVol; a.dirty = true; }
     ImGui::EndDisabled();
@@ -1261,7 +1275,7 @@ void appTick(App* a) {
         app.mixer.refresh(); app.outputs.refresh(); app.lastRefresh = now;
         app.autoSwitchOutput();
         std::string def = defaultDeviceId(false);
-        if (def != app.lastDefault) app.applyMirror();   // la sortie principale a changé
+        if (def != app.lastDefault) { app.applyMirror(); app.lastDevRefresh = -1e9; }   // la sortie principale a changé : le retour suit tout de suite
     }
     if (now - app.lastDevRefresh > 2.0 && !busy) {
         app.refreshDevices(); app.lastDevRefresh = now;
