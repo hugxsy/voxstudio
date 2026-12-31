@@ -376,6 +376,7 @@ void OutputManager::refresh() {
         OutputDevice o; o.id = toUtf8(id); CoTaskMemFree(id);
         o.name = friendlyName(d.get());
         o.isVirtual = isVirtualDeviceName(o.name);
+        o.transport = deviceTransport(o.id, o.name);
         o.isDefault = (o.id == def);
         auto w = std::make_shared<WinOut>();
         d->Activate(kIID_IAudioEndpointVolume, CLSCTX_ALL, nullptr, w->vol.putVoid());
@@ -507,4 +508,45 @@ static void mirrorRenderThread(MirrorEngine* me, MirrorTarget* t) {
     CloseHandle(ev);
     if (task) AvRevertMmThreadCharacteristics(task);
     CoUninitialize();
+}
+
+// ---------------------------------------------------------------------------
+static const PROPERTYKEY kPKEY_EnumeratorName = {{0xA45C254E, 0xDF1C, 0x4EFD, {0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 24};
+
+Transport deviceTransport(const std::string& id, const std::string& name) {
+    if (isVirtualDeviceName(name)) return Transport::Virtual;
+    std::string en;
+    auto e = enumerator(); Com<IMMDevice> d;
+    if (e && SUCCEEDED(e->GetDevice(toWide(id).c_str(), d.put()))) {
+        Com<IPropertyStore> ps;
+        if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, ps.put()))) {
+            PROPVARIANT v; PropVariantInit(&v);
+            if (SUCCEEDED(ps->GetValue(kPKEY_EnumeratorName, &v)) && v.vt == VT_LPWSTR) en = toUtf8(v.pwszVal);
+            PropVariantClear(&v);
+        }
+    }
+    for (auto& c : en) c = (char)toupper((unsigned char)c);
+    if (en.find("BTH") != std::string::npos) return Transport::Bluetooth;
+    if (en == "USB") return Transport::USB;
+    if (en.find("HDAUDIO") != std::string::npos) return Transport::BuiltIn;
+    std::string u = name; for (auto& c : u) c = (char)toupper((unsigned char)c);
+    if (u.find("AIRPODS") != std::string::npos || u.find("BLUETOOTH") != std::string::npos) return Transport::Bluetooth;
+    return Transport::Other;
+}
+
+static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+bool setLaunchAtLogin(bool on) {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return false;
+    LONG r;
+    if (on) {
+        wchar_t path[MAX_PATH]; GetModuleFileNameW(nullptr, path, MAX_PATH);
+        std::wstring cmd = L"\"" + std::wstring(path) + L"\"";
+        r = RegSetValueExW(k, L"VoxStudio", 0, REG_SZ, (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+    } else r = RegDeleteValueW(k, L"VoxStudio");
+    RegCloseKey(k);
+    return r == ERROR_SUCCESS || (!on && r == ERROR_FILE_NOT_FOUND);
+}
+bool launchAtLoginEnabled() {
+    return RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"VoxStudio", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
 }

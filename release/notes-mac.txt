@@ -1,1 +1,1 @@
-Mac : corrige le retour du micro dans le casque et les enceintes quand on baisse le volume d'une appli, et le son de l'appli qui disparaissait.
+Bascule automatique de la sortie (AirPods quand ils se connectent, M2 quand tu es sur ton setup), Vox Studio continue de tourner fenêtre fermée, option de lancement à l'ouverture de session.

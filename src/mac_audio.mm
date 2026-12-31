@@ -5,6 +5,7 @@
 #import <CoreAudio/AudioHardwareTapping.h>
 #import <CoreAudio/CATapDescription.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <ServiceManagement/ServiceManagement.h>
 #include "audio_api.h"
 #include <map>
 #include <set>
@@ -33,6 +34,13 @@ static std::string strProp(AudioObjectID obj, AudioObjectPropertySelector sel) {
     std::string r = cfToStd(s); CFRelease(s);
     return r;
 }
+
+static UInt32 u32Prop(AudioObjectID o, AudioObjectPropertySelector s) {
+    auto a = addr(s); UInt32 v = 0, sz = sizeof v;
+    AudioObjectGetPropertyData(o, &a, 0, nullptr, &sz, &v);
+    return v;
+}
+static Transport transportOf(AudioDeviceID d, const std::string& name);
 
 static std::vector<AudioDeviceID> allDevices() {
     auto a = addr(kAudioHardwarePropertyDevices);
@@ -315,6 +323,7 @@ void OutputManager::refresh() {
         OutputDevice o;
         o.id = uid; o.name = name;
         o.isVirtual = isVirtualDeviceName(name);
+        o.transport = transportOf(d, name);
         o.isDefault = uid == def;
         o.volume = getVolume(d); o.mute = getMute(d);
         auto h = std::make_shared<MacOut>(); h->dev = d; o.h = h;
@@ -514,11 +523,6 @@ static std::vector<AudioObjectID> processObjects() {
     return v;
 }
 
-static UInt32 u32Prop(AudioObjectID o, AudioObjectPropertySelector s) {
-    auto a = addr(s); UInt32 v = 0, sz = sizeof v;
-    AudioObjectGetPropertyData(o, &a, 0, nullptr, &sz, &v);
-    return v;
-}
 
 // Regroupe les processus auxiliaires (« Google Chrome Helper », « Discord Helper ») sous leur appli
 static std::string groupKey(const std::string& bundle, pid_t pid, std::string& label) {
@@ -616,3 +620,29 @@ void AppMixer::refresh() {
     groups_ = std::move(next);
     notice_.clear();
 }
+
+// ============================================================ Type de liaison, démarrage auto
+static Transport transportOf(AudioDeviceID d, const std::string& name) {
+    if (isVirtualDeviceName(name)) return Transport::Virtual;
+    UInt32 t = u32Prop(d, kAudioDevicePropertyTransportType);
+    switch (t) {
+    case kAudioDeviceTransportTypeBuiltIn: return Transport::BuiltIn;
+    case kAudioDeviceTransportTypeBluetooth: case kAudioDeviceTransportTypeBluetoothLE: return Transport::Bluetooth;
+    case kAudioDeviceTransportTypeUSB: return Transport::USB;
+    case kAudioDeviceTransportTypeVirtual: case kAudioDeviceTransportTypeAggregate: return Transport::Virtual;
+    default: return Transport::Other;
+    }
+}
+
+Transport deviceTransport(const std::string& id, const std::string& name) {
+    AudioDeviceID d = deviceForUID(id);
+    return d == kAudioObjectUnknown ? Transport::Other : transportOf(d, name);
+}
+
+bool setLaunchAtLogin(bool on) {
+    NSError* e = nil;
+    SMAppService* svc = [SMAppService mainAppService];
+    BOOL ok = on ? [svc registerAndReturnError:&e] : [svc unregisterAndReturnError:&e];
+    return ok;
+}
+bool launchAtLoginEnabled() { return [SMAppService mainAppService].status == SMAppServiceStatusEnabled; }

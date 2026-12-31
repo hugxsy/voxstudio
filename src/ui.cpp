@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <chrono>
+#include <set>
 
 // ============================================================ Thème
 namespace col {
@@ -350,36 +352,72 @@ struct App {
     Spectrum spec;
     std::vector<DeviceInfo> inputs, renders;
     float inHold = 0, outHold = 0;
-    double lastRefresh = -10, lastDevRefresh = -10, lastRetry = 0, lastSave = 0;
+    double lastRefresh = -1e9, lastDevRefresh = -1e9, lastRetry = 0, lastSave = 0;
     bool dirty = false, wantRunning = false;
     std::string lastDefault;
 
+    std::string effInput, effCable, effMonitor;   // périphériques réellement utilisés (préférés s'ils sont là, sinon repli)
+    std::set<std::string> lastOutSet;
+    bool firstSwitch = true;
+    bool launchAtLogin = false;
+
     void refreshDevices() { inputs = listDevices(true); renders = listDevices(false); }
+    static bool has(const std::vector<DeviceInfo>& v, const std::string& id) {
+        for (auto& d : v)
+            if (d.id == id) return true;
+        return false;
+    }
+    // Choix des périphériques : on garde les préférences de l'utilisateur, on se replie temporairement si elles manquent
     void autoPick() {
-        auto has = [](const std::vector<DeviceInfo>& v, const std::string& id) {
-            for (auto& d : v)
-                if (d.id == id) return true;
-            return false;
-        };
-        if (!has(inputs, st.inputId)) {
-            st.inputId.clear();
-            for (auto& d : inputs) if (nameHas(d.name, "MOTU")) { st.inputId = d.id; break; }
-            if (st.inputId.empty()) {
-                std::string def = defaultDeviceId(true);
-                for (auto& d : inputs) if (d.id == def && !isVirtualDeviceName(d.name)) st.inputId = d.id;
+        if (st.inputId.empty()) for (auto& d : inputs) if (nameHas(d.name, "MOTU") || d.name == "M2") { st.inputId = d.id; dirty = true; break; }
+        if (st.cableId.empty()) for (auto& d : renders) if (nameHas(d.name, "CABLE Input") || nameHas(d.name, "BlackHole")) { st.cableId = d.id; dirty = true; break; }
+        if (st.monitorId.empty()) for (auto& d : renders) if (nameHas(d.name, "MOTU") || d.name == "M2") { st.monitorId = d.id; dirty = true; break; }
+        effInput = has(inputs, st.inputId) ? st.inputId : "";
+        if (effInput.empty()) {
+            // repli : micro intégré de préférence ; jamais le micro d'écouteurs Bluetooth
+            // (macOS passerait les AirPods en mode « appel », avec un son très dégradé)
+            for (auto& d : inputs) if (deviceTransport(d.id, d.name) == Transport::BuiltIn) { effInput = d.id; break; }
+            if (effInput.empty()) for (auto& d : inputs) {
+                Transport t = deviceTransport(d.id, d.name);
+                if (t != Transport::Bluetooth && t != Transport::Virtual) { effInput = d.id; break; }
             }
         }
-        if (!has(renders, st.cableId)) {
-            st.cableId.clear();
-            for (auto& d : renders) if (nameHas(d.name, "CABLE Input") || nameHas(d.name, "BlackHole")) { st.cableId = d.id; break; }
-        }
-        if (!st.monitorId.empty() && !has(renders, st.monitorId)) st.monitorId.clear();
-        if (st.monitorId.empty()) for (auto& d : renders) if (nameHas(d.name, "MOTU")) { st.monitorId = d.id; break; }
+        effCable = has(renders, st.cableId) ? st.cableId : "";
+        effMonitor = has(renders, st.monitorId) ? st.monitorId : "";
     }
     void startEngine() {
+        autoPick();
         engine.monitorOn = st.monitorOn; engine.monitorVolume = st.monitorVol;
-        engine.start(st.inputId, (VoiceEngine::Channel)st.channel, st.cableId, st.monitorId);
+        engine.start(effInput, (VoiceEngine::Channel)st.channel, effCable, effMonitor);
         wantRunning = true;
+    }
+    // Bascule automatique : à chaque branchement / débranchement, la sortie la plus prioritaire présente devient la sortie principale
+    bool matchesToken(const std::string& tok, const OutputDevice& d) const {
+        if (tok == "@bluetooth") return d.transport == Transport::Bluetooth;
+        if (tok == "@builtin") return d.transport == Transport::BuiltIn;
+        if (tok == "@motu") return nameHas(d.name, "MOTU") || d.name == "M2";
+        return d.id == tok;
+    }
+    void autoSwitchOutput() {
+        auto& devs = outputs.devices();
+        std::set<std::string> now;
+        for (auto& d : devs) if (!d.isVirtual) now.insert(d.id);
+        if (now == lastOutSet && !firstSwitch) return;
+        std::set<std::string> added;
+        for (auto& id : now) if (!lastOutSet.count(id)) added.insert(id);
+        lastOutSet = now; firstSwitch = false;
+        if (!st.autoSwitch || st.priority.empty()) return;
+        const OutputDevice* target = nullptr;
+        for (auto& tok : st.priority) {
+            const OutputDevice* first = nullptr;
+            for (auto& d : devs) {
+                if (d.isVirtual || !matchesToken(tok, d)) continue;
+                if (added.count(d.id)) { first = &d; break; }   // l'appareil qui vient d'arriver d'abord
+                if (!first) first = &d;
+            }
+            if (first) { target = first; break; }
+        }
+        if (target && !target->isDefault) { setDefaultOutput(target->id); lastRefresh = -10; }
     }
     void stopEngine() { engine.stop(); wantRunning = false; }
     void restartIfRunning() { if (wantRunning) startEngine(); }
@@ -979,6 +1017,60 @@ static void drawOutputs(App& a) {
     endCard();
     (void)W;
     ImGui::Dummy(ImVec2(0, S(12)));
+    beginCard("autosw");
+    {
+        float cw = ImGui::GetContentRegionAvail().x;
+        ImVec2 hp = ImGui::GetCursorPos();
+        textCol(fMed, col::text, "Bascule automatique");
+        textCol(fSmall, col::text2, "Quand un appareil se branche ou se débranche, la sortie la plus haute de la liste devient la sortie principale.");
+        ImVec2 after = ImGui::GetCursorPos();
+        ImGui::SetCursorPos(ImVec2(hp.x + cw - S(46), hp.y + S(4)));
+        bool as = a.st.autoSwitch;
+        if (Switch("##autosw", &as)) { a.st.autoSwitch = as; a.dirty = true; a.firstSwitch = true; }
+        ImGui::SetCursorPos(after);
+        ImGui::Dummy(ImVec2(0, S(6)));
+        ImGui::BeginDisabled(!a.st.autoSwitch);
+        auto labelOf = [&](const std::string& tok) -> std::string {
+            if (tok == "@bluetooth") return "Écouteurs Bluetooth (AirPods, AirPods Max…)";
+            if (tok == "@builtin") return "Haut-parleurs intégrés";
+            if (tok == "@motu") return "Carte son MOTU (M2)";
+            for (auto& d : a.outputs.devices()) if (d.id == tok) return d.name;
+            return "Appareil débranché";
+        };
+        int moveFrom = -1, moveTo = -1, remove = -1;
+        for (int i = 0; i < (int)a.st.priority.size(); ++i) {
+            ImGui::PushID(i);
+            const std::string& tok = a.st.priority[i];
+            bool present = false;
+            for (auto& d : a.outputs.devices()) if (!d.isVirtual && a.matchesToken(tok, d)) present = true;
+            char num[8]; snprintf(num, sizeof num, "%d", i + 1);
+            textCol(fHuge, col::orange, num);
+            ImGui::SameLine(S(34));
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + S(4));
+            textCol(fMed, present ? col::text : col::text3, labelOf(tok).c_str());
+            ImGui::SameLine(cw - S(150));
+            if (Pill("Monter", false, ImVec2(S(70), S(30))) && i > 0) { moveFrom = i; moveTo = i - 1; }
+            ImGui::SameLine(0, S(6));
+            if (Pill("Retirer", false, ImVec2(S(70), S(30)), &col::red)) remove = i;
+            ImGui::PopID();
+        }
+        if (moveFrom >= 0) { std::swap(a.st.priority[moveFrom], a.st.priority[moveTo]); a.dirty = true; a.firstSwitch = true; }
+        if (remove >= 0) { a.st.priority.erase(a.st.priority.begin() + remove); a.dirty = true; }
+        ImGui::Dummy(ImVec2(0, S(4)));
+        ImGui::SetNextItemWidth(S(320));
+        if (ImGui::BeginCombo("##addprio", "Ajouter un appareil à la liste…")) {
+            std::vector<std::pair<std::string, std::string>> opts = {{"@bluetooth", labelOf("@bluetooth")}, {"@motu", labelOf("@motu")}, {"@builtin", labelOf("@builtin")}};
+            for (auto& d : a.outputs.devices()) if (!d.isVirtual) opts.push_back({d.id, d.name});
+            for (auto& o : opts) {
+                if (std::find(a.st.priority.begin(), a.st.priority.end(), o.first) != a.st.priority.end()) continue;
+                if (ImGui::Selectable(o.second.c_str())) { a.st.priority.push_back(o.first); a.dirty = true; a.firstSwitch = true; }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+    }
+    endCard();
+    ImGui::Dummy(ImVec2(0, S(12)));
     beginCard("tip");
     textCol(fMed, col::text, "Bon à savoir");
     textCol(fSmall, col::text2, "La diffusion copie le son de la sortie principale vers les autres sorties. Chaque carte son a sa propre horloge : un léger décalage (20 à 40 ms) est normal.");
@@ -1035,6 +1127,11 @@ static void drawSettings(App& a) {
     if (Switch("##as", &as)) { a.st.autoStart = as; a.dirty = true; }
     ImGui::SameLine(0, S(10)); ImGui::SetCursorPosY(ImGui::GetCursorPosY() + S(4));
     textCol(fBody, col::text, "Activer ma voix au lancement");
+    ImGui::Dummy(ImVec2(0, S(4)));
+    bool ll = a.launchAtLogin;
+    if (Switch("##ll", &ll)) { if (setLaunchAtLogin(ll)) a.launchAtLogin = ll; }
+    ImGui::SameLine(0, S(10)); ImGui::SetCursorPosY(ImGui::GetCursorPosY() + S(4));
+    textCol(fBody, col::text, "Lancer Vox Studio à l'ouverture de session");
     endCard();
     ImGui::Dummy(ImVec2(0, S(6)));
     drawUpdateCard(a, cw);
@@ -1138,36 +1235,54 @@ App* appCreate() {
     App& app = *a;
     bool had = loadSettings(app.st, app.engine.params);
     if (!had || app.st.version < 4) { dsp::applyPreset(app.engine.params, dsp::Preset::C214Podcast); app.st.preset = 0; app.st.version = 4; app.dirty = true; }
+    if (app.st.priority.empty()) { app.st.priority = {"@bluetooth", "@motu", "@builtin"}; app.dirty = true; }
+    app.launchAtLogin = launchAtLoginEnabled();
     app.refreshDevices();
     app.autoPick();
     app.mixer.refresh();
     app.outputs.refresh();
+    app.autoSwitchOutput();
     if (app.st.autoStart && !app.st.inputId.empty() && !app.st.cableId.empty()) app.startEngine();
     app.applyMirror();
     return a;
 }
 
+static double nowSec() {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
 void appTick(App* a) {
     App& app = *a;
-    double now = ImGui::GetTime();
-    if (now - app.lastRefresh > 1.0 && !ImGui::IsAnyItemActive()) {
+    double now = nowSec();
+    if (app.lastUpdateCheck < -1e8) app.lastUpdateCheck = now - 6 * 3600.0 - 1;
+    bool busy = ImGui::GetCurrentContext() && ImGui::IsAnyItemActive();
+    if (now - app.lastRefresh > 1.0 && !busy) {
         app.mixer.refresh(); app.outputs.refresh(); app.lastRefresh = now;
+        app.autoSwitchOutput();
         std::string def = defaultDeviceId(false);
         if (def != app.lastDefault) app.applyMirror();   // la sortie principale a changé
     }
-    if (now - app.lastDevRefresh > 5.0 && !ImGui::IsAnyItemActive()) { app.refreshDevices(); app.lastDevRefresh = now; }
+    if (now - app.lastDevRefresh > 2.0 && !busy) {
+        app.refreshDevices(); app.lastDevRefresh = now;
+        std::string in = app.effInput, cab = app.effCable, mon = app.effMonitor;
+        app.autoPick();
+        // la carte son revient (ou disparaît) : on relance la voix sur le bon périphérique
+        if (app.wantRunning && (in != app.effInput || cab != app.effCable || mon != app.effMonitor)) app.startEngine();
+    }
     if (app.wantRunning && app.engine.failed() && now - app.lastRetry > 3.0) { app.lastRetry = now; app.refreshDevices(); app.autoPick(); app.startEngine(); }
     if (app.dirty && now - app.lastSave > 1.0) { saveSettings(app.st, app.engine.params); app.dirty = false; app.lastSave = now; }
     if (now - app.lastUpdateCheck > 6 * 3600.0) { app.lastUpdateCheck = now; app.updater.checkAsync(); }
-
-    static std::vector<float> ana(16384);
-    size_t n = app.engine.readAnalysis(ana.data(), ana.size());
-    if (n) app.spec.feed(ana.data(), n);
-    if (app.st.page == 0) app.spec.compute(ImGui::GetIO().DeltaTime);
 }
 
 void appDraw(App* a) {
     App& app = *a;
+    {   // spectre de la voix (seulement quand l'interface est affichée)
+        static std::vector<float> ana(16384);
+        size_t n = app.engine.readAnalysis(ana.data(), ana.size());
+        if (n) app.spec.feed(ana.data(), n);
+        if (app.st.page == 0) app.spec.compute(ImGui::GetIO().DeltaTime);
+    }
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);

@@ -19,7 +19,7 @@ for f in ui audio_common updater_common; do clang++ $CXXFLAGS -c src/$f.cpp -o $
 for f in main_mac mac_audio updater_mac; do clang++ $CXXFLAGS -fobjc-arc -c src/$f.mm -o $OBJ/$f.o; done
 clang++ $ARCH $MIN $OBJ/*.o -o "$APP/Contents/MacOS/VoxStudio" \
   -framework Cocoa -framework Metal -framework MetalKit -framework QuartzCore -framework CoreAudio -framework AudioToolbox \
-  -framework AVFoundation -framework GameController -framework Carbon
+  -framework AVFoundation -framework GameController -framework Carbon -framework ServiceManagement
 sed "s/__VERSION__/$VERSION/g" res/Info.plist > "$APP/Contents/Info.plist"
 # Icône
 ICONSET=$OUT/AppIcon.iconset; rm -rf $ICONSET; mkdir -p $ICONSET

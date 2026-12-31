@@ -102,10 +102,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
             if (msg.message == WM_QUIT) done = true;
         }
         if (done) break;
+        appTick(app);   // tourne aussi fenêtre réduite (bascule des sorties, relance de la voix)
         if (IsIconic(hwnd)) { Sleep(50); continue; }
         if (gResizeW) { cleanupRT(); gSwap->ResizeBuffers(0, gResizeW, gResizeH, DXGI_FORMAT_UNKNOWN, 0); gResizeW = gResizeH = 0; createRT(); }
 
-        appTick(app);
         if (appWantsRelaunch(app)) {
             appPrepareExit(app);
             if (single) { CloseHandle(single); single = nullptr; }

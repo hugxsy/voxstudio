@@ -51,13 +51,6 @@
     CGFloat fb = view.window.screen.backingScaleFactor ?: NSScreen.mainScreen.backingScaleFactor;
     io.DisplayFramebufferScale = ImVec2((float)fb, (float)fb);
 
-    appTick(self.app);
-    if (appWantsRelaunch(self.app)) {
-        appPrepareExit(self.app);
-        appRelaunch(self.app);
-        exit(0);   // fermeture immédiate : l'ancienne version ne doit plus rien traiter
-    }
-
     id<MTLCommandBuffer> cb = [self.queue commandBuffer];
     MTLRenderPassDescriptor* rp = view.currentRenderPassDescriptor;
     if (!rp) { [cb commit]; return; }
@@ -81,14 +74,31 @@
 
 @end
 
-@interface VoxAppDelegate : NSObject <NSApplicationDelegate>
+@interface VoxAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (nonatomic, strong) NSWindow* window;
 @property (nonatomic, strong) VoxViewController* controller;
+@property (nonatomic, strong) NSTimer* timer;
 @end
 
 @implementation VoxAppDelegate
 
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender { return YES; }
+// Fermer la fenêtre ne quitte pas : Vox Studio continue de traiter la voix et de basculer les sorties en arrière-plan.
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender { return NO; }
+- (BOOL)windowShouldClose:(NSWindow*)w { [w orderOut:nil]; return NO; }
+- (BOOL)applicationShouldHandleReopen:(NSApplication*)app hasVisibleWindows:(BOOL)visible {
+    if (!visible) [self.window makeKeyAndOrderFront:nil];
+    return YES;
+}
+- (void)tick {
+    App* a = self.controller.app;
+    if (!a) return;
+    appTick(a);
+    if (appWantsRelaunch(a)) {
+        appPrepareExit(a);
+        appRelaunch(a);
+        exit(0);   // fermeture immédiate : l'ancienne version ne doit plus rien traiter
+    }
+}
 
 - (void)buildMenu {
     NSMenu* bar = [[NSMenu alloc] init];
@@ -102,11 +112,14 @@
     NSMenuItem* winItem = [[NSMenuItem alloc] init];
     [bar addItem:winItem];
     NSMenu* winMenu = [[NSMenu alloc] initWithTitle:@"Fenêtre"];
+    [winMenu addItemWithTitle:@"Afficher Vox Studio" action:@selector(showMain:) keyEquivalent:@"0"];
     [winMenu addItemWithTitle:@"Réduire" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
     [winMenu addItemWithTitle:@"Fermer" action:@selector(performClose:) keyEquivalent:@"w"];
     winItem.submenu = winMenu;
     NSApp.mainMenu = bar;
 }
+
+- (void)showMain:(id)sender { [self.window makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; }
 
 - (void)applicationDidFinishLaunching:(NSNotification*)n {
     Updater::cleanupOld();
@@ -122,6 +135,8 @@
     self.window.titlebarAppearsTransparent = YES;
     self.window.minSize = NSMakeSize(1100, 700);
     self.window.contentViewController = self.controller;
+    self.window.delegate = self;
+    self.window.releasedWhenClosed = NO;
     [self.window setContentSize:NSMakeSize(1400, 900)];
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
@@ -129,6 +144,8 @@
 
     // Accès au micro : on le demande avant de démarrer la voix, sinon macOS fournit du silence
     VoxViewController* c = self.controller;
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.25 target:self selector:@selector(tick) userInfo:nil repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
     [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
         dispatch_async(dispatch_get_main_queue(), ^{ c.app = appCreate(); });
     }];

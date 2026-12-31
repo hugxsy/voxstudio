@@ -18,6 +18,10 @@ std::vector<DeviceInfo> listDevices(bool capture);
 std::string defaultDeviceId(bool capture);
 bool setDefaultOutput(const std::string& id);
 bool isVirtualDeviceName(const std::string& name);   // VB-Cable, BlackHole, Voicemeeter…
+enum class Transport { Other = 0, BuiltIn, Bluetooth, USB, Virtual };
+Transport deviceTransport(const std::string& id, const std::string& name);
+bool setLaunchAtLogin(bool on);                       // lancer Vox Studio à l'ouverture de session
+bool launchAtLoginEnabled();
 std::string appLabelFor(const std::string& key);      // "discord" -> "Discord"
 
 // Moteur voix : micro -> effets -> micro virtuel + retour casque
@@ -110,6 +114,7 @@ struct OutputDevice {
     std::string name;
     bool isDefault = false;
     bool isVirtual = false;
+    Transport transport = Transport::Other;
     float volume = 1.0f;
     bool  mute = false;
     std::shared_ptr<void> h;
