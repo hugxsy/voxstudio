@@ -1,0 +1,211 @@
+third_party/rnnoise/src/rnn.c:105:6: warning: indirection of non-volatile null pointer will be deleted, not trap [-Wnull-dereference]
+  105 |      *(int*)0=0;
+      |      ^~~~~~~~
+third_party/rnnoise/src/rnn.c:105:6: note: consider using __builtin_trap() or qualifying pointer with 'volatile'
+third_party/rnnoise/src/rnn.c:151:12: warning: indirection of non-volatile null pointer will be deleted, not trap [-Wnull-dereference]
+  151 |       else *(int*)0=0;
+      |            ^~~~~~~~
+third_party/rnnoise/src/rnn.c:151:12: note: consider using __builtin_trap() or qualifying pointer with 'volatile'
+2 warnings generated.
+third_party/rnnoise/src/rnn.c:105:6: warning: indirection of non-volatile null pointer will be deleted, not trap [-Wnull-dereference]
+  105 |      *(int*)0=0;
+      |      ^~~~~~~~
+third_party/rnnoise/src/rnn.c:105:6: note: consider using __builtin_trap() or qualifying pointer with 'volatile'
+third_party/rnnoise/src/rnn.c:151:12: warning: indirection of non-volatile null pointer will be deleted, not trap [-Wnull-dereference]
+  151 |       else *(int*)0=0;
+      |            ^~~~~~~~
+third_party/rnnoise/src/rnn.c:151:12: note: consider using __builtin_trap() or qualifying pointer with 'volatile'
+2 warnings generated.
+third_party/imgui/backends/imgui_impl_metal.mm:144:27: warning: unused variable 'bd' [-Wunused-variable]
+  144 |     ImGui_ImplMetal_Data* bd = ImGui_ImplMetal_GetBackendData();
+      |                           ^~
+1 warning generated.
+third_party/imgui/backends/imgui_impl_metal.mm:144:27: warning: unused variable 'bd' [-Wunused-variable]
+  144 |     ImGui_ImplMetal_Data* bd = ImGui_ImplMetal_GetBackendData();
+      |                           ^~
+1 warning generated.
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:664:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:664:16)>' requested here
+  664 |     add("den", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:671:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:671:17)>' requested here
+  671 |     add("gate", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:679:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:679:17)>' requested here
+  679 |     add("comp", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:705:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:705:15)>' requested here
+  705 |     add("mb", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:720:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:720:16)>' requested here
+  720 |     add("lev", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:726:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:726:15)>' requested here
+  726 |     add("ds", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:734:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:734:15)>' requested here
+  734 |     add("ex", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:741:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:741:16)>' requested here
+  741 |     add("sat", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:748:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:748:18)>' requested here
+  748 |     add("pitch", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:754:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:754:15)>' requested here
+  754 |     add("fx", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:769:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:769:17)>' requested here
+  769 |     add("echo", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:778:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:778:16)>' requested here
+  778 |     add("rev", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:797:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:797:16)>' requested here
+  797 |     add("hpf", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:803:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:803:16)>' requested here
+  803 |     add("out", [&] {
+      |        ^
+src/ui.cpp:28:21: warning: unused variable 'green' [-Wunused-const-variable]
+   28 | static const ImVec4 green   = ImVec4(0.188f, 0.820f, 0.345f, 1);
+      |                     ^~~~~
+15 warnings generated.
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:664:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:664:16)>' requested here
+  664 |     add("den", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:671:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:671:17)>' requested here
+  671 |     add("gate", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:679:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:679:17)>' requested here
+  679 |     add("comp", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:705:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:705:15)>' requested here
+  705 |     add("mb", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:720:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:720:16)>' requested here
+  720 |     add("lev", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:726:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:726:15)>' requested here
+  726 |     add("ds", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:734:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:734:15)>' requested here
+  734 |     add("ex", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:741:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:741:16)>' requested here
+  741 |     add("sat", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:748:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:748:18)>' requested here
+  748 |     add("pitch", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:754:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:754:15)>' requested here
+  754 |     add("fx", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:769:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:769:17)>' requested here
+  769 |     add("echo", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:778:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:778:16)>' requested here
+  778 |     add("rev", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:797:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:797:16)>' requested here
+  797 |     add("hpf", [&] {
+      |        ^
+src/ui.cpp:662:70: warning: lambda capture 'changed' is not used [-Wunused-lambda-capture]
+  662 |     auto add = [&](const char* id, auto body) { cards.push_back([=, &changed]() mutable { beginCard(id, cw); body(); endCard(); }); };
+      |                                                                      ^
+src/ui.cpp:803:8: note: in instantiation of function template specialization 'drawVoice(App &)::(anonymous class)::operator()<(lambda at src/ui.cpp:803:16)>' requested here
+  803 |     add("out", [&] {
+      |        ^
+src/ui.cpp:28:21: warning: unused variable 'green' [-Wunused-const-variable]
+   28 | static const ImVec4 green   = ImVec4(0.188f, 0.820f, 0.345f, 1);
+      |                     ^~~~~
+15 warnings generated.
+build-mac/VoxStudio.app: replacing existing signature
+OK 2.4.0
+total 2560
+drwxr-xr-x   6 runner  staff      192 Dec 31 11:50 .
+drwxr-xr-x  15 runner  staff      480 Dec 31 11:49 ..
+drwxr-xr-x  12 runner  staff      384 Dec 31 11:50 AppIcon.iconset
+drwxr-xr-x  20 runner  staff      640 Dec 31 11:49 obj
+-rw-r--r--   1 runner  staff  1307385 Dec 31 11:50 VoxStudio-mac.zip
+drwxr-xr-x   3 runner  staff       96 Dec 31 11:49 VoxStudio.app
