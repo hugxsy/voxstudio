@@ -1,5 +1,5 @@
 {
-  "version": "2.5.0",
-  "url": "https://raw.githubusercontent.com/hugxsy/voxstudio/main/release/VoxStudio-mac-2.5.0.zip",
-  "notes": "Bascule automatique de la sortie (AirPods quand ils se connectent, M2 quand tu es sur ton setup), Vox Studio continue de tourner fenêtre fermée, option de lancement à l'ouverture de session."
+  "version": "2.5.1",
+  "url": "https://raw.githubusercontent.com/hugxsy/voxstudio/main/release/VoxStudio-mac-2.5.1.zip",
+  "notes": "Retour micro dans tes AirPods : quand des écouteurs Bluetooth sont la sortie principale, tu t'entends dedans (réglable dans Réglages, M'écouter)."
 }
