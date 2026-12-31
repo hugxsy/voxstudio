@@ -3,6 +3,9 @@
 set -e
 cd "$(dirname "$0")"
 mkdir -p build/obj
+# Dépendances (téléchargées au premier build)
+[ -d third_party/imgui ] || git clone -q --depth 1 --branch v1.91.5 https://github.com/ocornut/imgui.git third_party/imgui
+[ -d third_party/rnnoise ] || { git clone -q https://github.com/xiph/rnnoise.git third_party/rnnoise && git -C third_party/rnnoise checkout -q v0.1.1; }
 IMGUI=third_party/imgui
 RN=third_party/rnnoise
 CC=x86_64-w64-mingw32-gcc
